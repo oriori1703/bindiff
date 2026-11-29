@@ -23,6 +23,7 @@
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 
 namespace security::bindiff {
 namespace {
@@ -44,7 +45,7 @@ Groups GroupByHash(const FlowGraphs& flow_graphs, HashT hash) {
   Groups groups;
   for (FlowGraph* graph : flow_graphs) {
     if (IsHashCandidate(graph)) {
-      groups[hash(*graph)].push_back(graph);
+      groups[CombineHashWithRealName(*graph, hash(*graph))].push_back(graph);
     }
   }
   return groups;
@@ -150,6 +151,12 @@ bool MatchByHash(const FlowGraph* primary_parent,
 }
 
 }  // namespace
+
+uint64_t CombineHashWithRealName(const FlowGraph& flow_graph, uint64_t hash) {
+  return flow_graph.HasRealName()
+             ? CombineStableHash(hash, GetStableHash(flow_graph.GetGoodName()))
+             : hash;
+}
 
 bool MatchingStepHash::FindFixedPoints(
     const FlowGraph* primary_parent, const FlowGraph* secondary_parent,

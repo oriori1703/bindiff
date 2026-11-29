@@ -163,6 +163,24 @@ TEST_F(FunctionHashTest, PairsIndistinguishableCopiesInAddressOrder) {
               ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
 }
 
+// Functions with the same code and different real names are left to the name
+// step.
+TEST_F(FunctionHashTest, DoesNotPairDifferentRealNames) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({MakeFunction(0x1000, "a", 7).SetRealName(),
+                                    MakeFunction(0x2000, "b", 7).SetRealName()})
+                     .Build(cache_);
+  auto secondary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeFunction(0x5000, "b", 7).SetRealName(),
+                         MakeFunction(0x6000, "c", 7).SetRealName()})
+          .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHashWithCallees>(*primary, *secondary),
+              ElementsAre(Pair(0x2000, 0x5000)));
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x2000, 0x5000)));
+}
+
 // Copies of the same code that call functions with different code are not
 // taken for each other.
 TEST_F(FunctionHashTest, DoesNotPairCopiesWithDifferentCallees) {

@@ -19,6 +19,12 @@
 
 namespace security::bindiff {
 
+// Returns `hash` for a function that has no real name, and a value that also
+// covers the name for one that has. The steps below match on this, so that
+// two functions with different real names are not taken for each other
+// because they have the same code. Matching those is up to the name step.
+uint64_t CombineHashWithRealName(const FlowGraph& flow_graph, uint64_t hash);
+
 // Matches functions based on a hash of the function bytes, see
 // FlowGraph::GetHash(). Two functions matched by this algorithm are identical
 // on the byte level, up to the addresses they refer to where the hash is

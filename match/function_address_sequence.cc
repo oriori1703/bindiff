@@ -25,6 +25,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_hash.h"
 #include "third_party/zynamics/bindiff/statistics.h"
 
 namespace security::bindiff {
@@ -45,7 +46,8 @@ bool MatchingStepSequence::FindFixedPoints(
     for (FlowGraph* flow_graph : flow_graphs) {
       if (flow_graph->GetBasicBlockCount() && IsValidCandidate(flow_graph) &&
           flow_graph->HasPositionIndependentHash()) {
-        same_code[flow_graph->GetHash()].push_back(flow_graph);
+        same_code[CombineHashWithRealName(*flow_graph, flow_graph->GetHash())]
+            .push_back(flow_graph);
       }
     }
     return same_code;
