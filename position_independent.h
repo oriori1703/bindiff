@@ -17,6 +17,9 @@
 
 #include <cstdint>
 #include <optional>
+#include <array>
+#include <cstdint>
+#include <numeric>
 #include <string>
 
 #include "third_party/absl/container/flat_hash_map.h"
@@ -81,14 +84,26 @@ class PositionIndependentEncoder {
   bool position_independent() const { return aarch64_; }
 
   // Starts a new function.
-  void Reset() { page_registers_ = 0; }
+  void Reset() { set_page_registers(0); }
 
   // The registers that hold a page address, bit n for Xn. The encoder follows
   // them from one instruction to the next in the order it is given them. Where
   // control arrives from elsewhere, at the start of a basic block, the caller
   // sets what holds there, see PageRegistersOnEntry() in flow_graph.cc.
   uint32_t page_registers() const { return page_registers_; }
-  void set_page_registers(uint32_t registers) { page_registers_ = registers; }
+  void set_page_registers(uint32_t registers) {
+    page_registers_ = registers;
+    std::iota(page_register_sources_.begin(), page_register_sources_.end(),
+              uint8_t{0});
+  }
+
+  // For a register that holds a page since the last set_page_registers()
+  // without having been loaded with one: the register whose value it had
+  // then. That is the register itself unless a MOV copied another one to it.
+  using Sources = std::array<uint8_t, 32>;
+  const Sources& page_register_sources() const {
+    return page_register_sources_;
+  }
 
   // What calls of the functions at the given addresses do to those registers.
   // A call of any other function ends the registers that a function may
@@ -108,6 +123,10 @@ class PositionIndependentEncoder {
   bool aarch64_;
   // Bit n is set while Xn holds the page address an ADRP computed.
   uint32_t page_registers_ = 0;
+  Sources page_register_sources_ = {0,  1,  2,  3,  4,  5,  6,  7,
+                                    8,  9,  10, 11, 12, 13, 14, 15,
+                                    16, 17, 18, 19, 20, 21, 22, 23,
+                                    24, 25, 26, 27, 28, 29, 30, 31};
   const PageRegisterEffects* call_effects_ = nullptr;
 };
 

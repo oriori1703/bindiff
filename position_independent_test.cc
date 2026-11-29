@@ -199,6 +199,32 @@ TEST(PositionIndependentEncoderTest, AnyWriteEndsAPageRegister) {
               Eq(Encode(0x1000, {Adrp(8, 1), kStrX9X8, Ldr(0, 8, 0x18)})));
 }
 
+// A copy of a page register is one too, and stops being one with the next
+// write. A copy of anything else is not.
+TEST(PositionIndependentEncoderTest, CopyOfAPageIsAPage) {
+  constexpr uint32_t kMovX19X8 = 0xAA0803F3;  // MOV X19, X8
+  constexpr uint32_t kMovW19W8 = 0x2A0803F3;  // MOV W19, W8
+  constexpr uint32_t kMovX19X9 = 0xAA0903F3;  // MOV X19, X9
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), kMovX19X8, Ldr(0, 19, 0x10)}),
+              Eq(Encode(0x1000, {Adrp(8, 1), kMovX19X8, Ldr(0, 19, 0x18)})));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), kMovX19X8, AddImm(0, 19, 5)}),
+              Eq(Encode(0x1000, {Adrp(8, 1), kMovX19X8, AddImm(0, 19, 7)})));
+  for (const uint32_t other : {kMovW19W8, kMovX19X9}) {
+    EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), other, Ldr(0, 19, 0x10)}),
+                Ne(Encode(0x1000, {Adrp(8, 1), other, Ldr(0, 19, 0x18)})))
+        << std::hex << other;
+    EXPECT_THAT(
+        Encode(0x1000, {Adrp(19, 1), other, Ldr(0, 19, 0x10)}),
+        Ne(Encode(0x1000, {Adrp(19, 1), other, Ldr(0, 19, 0x18)})))
+        << std::hex << other;
+  }
+  EXPECT_THAT(
+      Encode(0x1000,
+             {Adrp(8, 1), kMovX19X8, Ldr(19, 19, 0x10), Ldr(0, 19, 0x10)}),
+      Ne(Encode(0x1000,
+                {Adrp(8, 1), kMovX19X8, Ldr(19, 19, 0x10), Ldr(0, 19, 0x18)})));
+}
+
 // What stands in for an address is not something code does to the stack.
 TEST(PositionIndependentEncoderTest, AddressesAreNotStackAccesses) {
   constexpr uint32_t kLdrX0Sp = 0xF94003E0;  // LDR X0, [SP]

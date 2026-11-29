@@ -155,6 +155,16 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     if (!store && !prefetch && !(word & 0x04000000)) {
       page_registers_ &= ~(uint32_t{1} << rd);
     }
+  } else if ((word & 0xFFE0FFE0) == 0xAA0003E0) {  // MOV Xd, Xm
+    // A copy of a page is a page: compilers keep one in a register that
+    // survives calls and work with copies of it.
+    const uint32_t rm = (word >> 16) & 0x1F;
+    if (rm != 31 && (page_registers_ & (uint32_t{1} << rm))) {
+      page_registers_ |= uint32_t{1} << rd;
+      page_register_sources_[rd] = page_register_sources_[rm];
+    } else {
+      page_registers_ &= ~(uint32_t{1} << rd);
+    }
   } else if ((word & 0xFFFFFC1F) == 0xD63F0000 ||  // BLR
              (word & 0xFEFFF800) == 0xD63F0800) {  // BLRAA and friends
     page_registers_ &= ~kCallerSavedRegisters;

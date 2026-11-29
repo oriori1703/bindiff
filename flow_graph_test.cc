@@ -302,6 +302,24 @@ TEST(FlowGraphFromProtoTest, PageRegistersFollowControlFlow) {
   EXPECT_NE(one_page->GetHash(), other_page->GetHash());
   EXPECT_NE(one_page->GetHashWithInlinedCallees(),
             other_page->GetHashWithInlinedCallees());
+
+  // A basic block copies a register to X19. What X19 held before does not
+  // matter then, only what the register it was copied from held.
+  constexpr uint32_t kMovX19X8 = 0xAA0803F3;  // MOV X19, X8
+  const auto copied = [&](uint32_t first, uint32_t load) {
+    return LoadedFunction({{{"ADRP", {first}}, {"CBZ", {kCbzX0}}},
+                           {{"MOV", {kMovX19X8}}, {"CBZ", {kCbzX0}}},
+                           {{"LDR", {load}}, {"RET", {kRet}}},
+                           {{"RET", {kRet}}}},
+                          {{0, 1, kTrue}, {0, 3, kFalse},
+                           {1, 2, kTrue}, {1, 3, kFalse}});
+  };
+  // X8 holds a page where it is copied: so does X19 afterwards.
+  EXPECT_EQ(copied(kAdrpX8, kLdrX0X19)->GetHash(),
+            copied(kAdrpX8, kLdrX0X19Other)->GetHash());
+  // X19 held one, X8 did not: the copy ends it.
+  EXPECT_NE(copied(kAdrpX19, kLdrX0X19)->GetHash(),
+            copied(kAdrpX19, kLdrX0X19Other)->GetHash());
 }
 
 // Several AArch64 functions, each a single basic block at its address.

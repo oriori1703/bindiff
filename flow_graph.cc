@@ -414,6 +414,12 @@ PageRegisterEffects ComputePageRegisterEffects(const BinExport2& proto) {
         }
         (before == 0 ? effect.loads : effect.keeps) = encoder.page_registers();
       }
+      // A register that ends up with what another one held is not kept.
+      for (uint32_t reg = 0; reg < 32; ++reg) {
+        if (encoder.page_register_sources()[reg] != reg) {
+          effect.keeps &= ~(uint32_t{1} << reg);
+        }
+      }
       if (function.leaves) {
         // What it jumps to does the rest: another small function, or code
         // that keeps to the calling convention.
@@ -457,6 +463,25 @@ std::vector<uint32_t> PageRegistersOnEntry(
   // whatever came before, and those it leaves alone.
   std::vector<uint32_t> loads(num_blocks);
   std::vector<uint32_t> keeps(num_blocks);
+  // For the registers a basic block keeps, whose value they end up with if
+  // not their own: a MOV copies a page like anything else. Only filled in for
+  // basic blocks that do this.
+  std::vector<PositionIndependentEncoder::Sources> sources(num_blocks);
+  std::vector<bool> copies(num_blocks, false);
+  // What holds at the end of a basic block given what holds at its start.
+  const auto at_end = [&](int block, uint32_t at_start) {
+    uint32_t kept = at_start & keeps[block];
+    if (copies[block]) {
+      kept = 0;
+      for (uint32_t reg = 0; reg < 32; ++reg) {
+        const uint32_t source = sources[block][reg];
+        if ((keeps[block] >> reg & 1) && (at_start >> source & 1)) {
+          kept |= uint32_t{1} << reg;
+        }
+      }
+    }
+    return kept | loads[block];
+  };
   std::string scratch;
   bool any_load = false;
   for (int block = 0; block < num_blocks; ++block) {
@@ -480,6 +505,14 @@ std::vector<uint32_t> PageRegistersOnEntry(
         }
       }
       (before == 0 ? loads : keeps)[block] = encoder.page_registers();
+    }
+    for (uint32_t reg = 0; reg < 32; ++reg) {
+      if ((keeps[block] >> reg & 1) &&
+          encoder.page_register_sources()[reg] != reg) {
+        copies[block] = true;
+        sources[block] = encoder.page_register_sources();
+        break;
+      }
     }
     any_load |= loads[block] != 0;
   }
@@ -544,8 +577,7 @@ std::vector<uint32_t> PageRegistersOnEntry(
       uint32_t registers = ~uint32_t{0};
       for (const int predecessor : predecessors[block]) {
         if (reachable[predecessor]) {
-          registers &= (on_entry[predecessor] & keeps[predecessor]) |
-                       loads[predecessor];
+          registers &= at_end(predecessor, on_entry[predecessor]);
         }
       }
       if (registers != on_entry[block]) {
@@ -559,8 +591,7 @@ std::vector<uint32_t> PageRegistersOnEntry(
   // guess as any and the same for the same code.
   for (int block = 1; block < num_blocks; ++block) {
     if (!reachable[block]) {
-      on_entry[block] =
-          (on_entry[block - 1] & keeps[block - 1]) | loads[block - 1];
+      on_entry[block] = at_end(block - 1, on_entry[block - 1]);
     }
   }
   return on_entry;
