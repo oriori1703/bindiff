@@ -17,6 +17,7 @@
 
 #include <boost/graph/compressed_sparse_row_graph.hpp>  // NOLINT
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -225,10 +226,22 @@ class FlowGraph {
   uint64_t GetPrime(Vertex vertex) const;
   uint64_t GetPrime() const;
 
-  // Return the string reference hash for a basic block or the whole
-  // function.
+  // Return the hash of the instruction bytes of a basic block or of the whole
+  // function. Where the architecture allows it the bytes are made position
+  // independent first, see PositionIndependentEncoder.
   uint32_t GetHash(Vertex vertex) const;
-  uint32_t GetHash() const;
+  uint64_t GetHash() const;
+
+  // True if GetHash() does not depend on where the function was placed.
+  bool HasPositionIndependentHash() const { return position_independent_; }
+
+  // Like GetHash(), but also covers which functions this one calls or branches
+  // to, down to kCalleeHashDepth levels. A callee with a real name counts as
+  // its name, any other callee as its own hash.
+  static constexpr int kCalleeHashDepth = 3;
+  uint64_t GetHashWithCallees() const {
+    return GetHashWithCallees(kCalleeHashDepth);
+  }
 
   // O(1) The function accesses a call graph vertex in order to retrieve the
   // name.
@@ -244,6 +257,7 @@ class FlowGraph {
 
   void Init();
   void MarkLoops();
+  uint64_t GetHashWithCallees(int depth) const;
 
   Graph graph_;
   AddressToLevelMap level_for_call_;
@@ -254,10 +268,16 @@ class FlowGraph {
   Address entry_point_address_ = 0;
   FixedPoint* fixed_point_ = nullptr;
   uint64_t prime_ = 0;
-  uint32_t byte_hash_ = 1;
+  uint64_t byte_hash_ = 1;
   uint32_t string_references_ = 1;
+  bool position_independent_ = false;
+  // Memoized GetHashWithCallees() per depth, valid if the bit is set.
+  mutable std::array<uint64_t, kCalleeHashDepth> callee_hashes_ = {};
+  mutable uint8_t callee_hashes_valid_ = 0;
   Instructions instructions_;
   CallTargets call_targets_;
+  // Other functions this one branches to without calling them.
+  CallTargets branch_targets_;
   uint16_t num_loops_ = 0;
 };
 

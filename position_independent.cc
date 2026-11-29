@@ -1,0 +1,142 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "third_party/zynamics/bindiff/position_independent.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+
+#include "third_party/absl/strings/ascii.h"
+#include "third_party/absl/strings/match.h"
+#include "third_party/absl/strings/string_view.h"
+#include "third_party/zynamics/binexport/util/types.h"
+
+namespace security::bindiff {
+namespace {
+
+// X0 to X18 and the link register do not survive a call.
+constexpr uint32_t kCallerSavedRegisters = 0x4007FFFF;
+// The 12-bit immediate of an ADD or of a load/store with an unsigned offset.
+constexpr uint32_t kImm12 = 0x003FFC00;
+
+bool IsAArch64(absl::string_view architecture_name) {
+  const std::string name = absl::AsciiStrToLower(architecture_name);
+  return name == "arm-64" || absl::StartsWith(name, "aarch64") ||
+         absl::StartsWith(name, "arm64");
+}
+
+int64_t SignExtend(uint32_t value, int bits) {
+  const uint32_t sign = uint32_t{1} << (bits - 1);
+  return static_cast<int64_t>(value ^ sign) - static_cast<int64_t>(sign);
+}
+
+}  // namespace
+
+PositionIndependentEncoder::PositionIndependentEncoder(
+    absl::string_view architecture_name)
+    : aarch64_(IsAArch64(architecture_name)) {}
+
+std::optional<Address> PositionIndependentEncoder::Append(
+    Address address, absl::string_view raw_bytes, std::string* out) {
+  if (!aarch64_ || raw_bytes.size() != 4) {
+    out->append(raw_bytes);
+    return std::nullopt;
+  }
+  const auto* bytes = reinterpret_cast<const uint8_t*>(raw_bytes.data());
+  const uint32_t word = bytes[0] | bytes[1] << 8 | bytes[2] << 16 |
+                        static_cast<uint32_t>(bytes[3]) << 24;
+  uint32_t masked = word;
+  std::optional<Address> branch_target;
+  const uint32_t rd = word & 0x1F;
+  const uint32_t rn = (word >> 5) & 0x1F;
+  const bool rn_is_page = page_registers_ & (uint32_t{1} << rn);
+
+  if ((word & 0x7C000000) == 0x14000000) {  // B, BL
+    masked &= 0xFC000000;
+    if (word & 0x80000000) {
+      page_registers_ &= ~kCallerSavedRegisters;
+    } else {
+      branch_target = address + 4 * SignExtend(word & 0x03FFFFFF, 26);
+    }
+  } else if ((word & 0xFF000010) == 0x54000000 ||  // B.cond
+             (word & 0x7E000000) == 0x34000000) {  // CBZ, CBNZ
+    masked &= 0xFF00001F;
+    branch_target = address + 4 * SignExtend((word >> 5) & 0x7FFFF, 19);
+  } else if ((word & 0x7E000000) == 0x36000000) {  // TBZ, TBNZ
+    masked &= 0xFFF8001F;
+    branch_target = address + 4 * SignExtend((word >> 5) & 0x3FFF, 14);
+  } else if ((word & 0x1F000000) == 0x10000000) {  // ADR, ADRP
+    masked &= 0x9F00001F;
+    if (word & 0x80000000) {
+      page_registers_ |= uint32_t{1} << rd;
+    } else {
+      page_registers_ &= ~(uint32_t{1} << rd);
+    }
+  } else if ((word & 0x3B000000) == 0x18000000) {  // LDR (literal)
+    masked &= 0xFF00001F;
+    if (!(word & 0x04000000)) {
+      page_registers_ &= ~(uint32_t{1} << rd);
+    }
+  } else if ((word & 0x7F800000) == 0x11000000) {  // ADD (immediate)
+    // The low half of an address whose page an ADRP loaded.
+    if (rn_is_page) {
+      masked &= ~kImm12;
+    }
+    page_registers_ &= ~(uint32_t{1} << rd);
+  } else if ((word & 0x3B000000) == 0x39000000) {  // Load/store, unsigned imm
+    if (rn_is_page) {
+      masked &= ~kImm12;
+    }
+    if ((word & 0x00400000) && !(word & 0x04000000)) {  // Integer load
+      page_registers_ &= ~(uint32_t{1} << rd);
+    }
+  } else if ((word & 0xFFFFFC1F) == 0xD63F0000 ||  // BLR
+             (word & 0xFEFFF800) == 0xD63F0800) {  // BLRAA and friends
+    page_registers_ &= ~kCallerSavedRegisters;
+  } else if ((word & 0x1C000000) == 0x10000000 ||  // Data processing, immediate
+             (word & 0x0E000000) == 0x0A000000) {  // Data processing, register
+    page_registers_ &= ~(uint32_t{1} << rd);
+  } else if ((word & 0x0A000000) == 0x08000000 &&  // Other loads and stores
+             !(word & 0x04000000) && (word & 0x00400000)) {
+    page_registers_ &= ~(uint32_t{1} << rd);
+    if ((word & 0x3A000000) == 0x28000000) {  // Load pair
+      page_registers_ &= ~(uint32_t{1} << ((word >> 10) & 0x1F));
+    }
+  }
+
+  out->push_back(static_cast<char>(masked));
+  out->push_back(static_cast<char>(masked >> 8));
+  out->push_back(static_cast<char>(masked >> 16));
+  out->push_back(static_cast<char>(masked >> 24));
+  return branch_target;
+}
+
+uint64_t GetStableHash(absl::string_view data) {
+  uint64_t hash = 0xCBF29CE484222325;
+  for (const unsigned char c : data) {
+    hash = (hash ^ c) * 0x100000001B3;
+  }
+  return hash;
+}
+
+uint64_t CombineStableHash(uint64_t seed, uint64_t value) {
+  // The finalizer of SplitMix64, so that the order of values matters.
+  uint64_t x = seed + 0x9E3779B97F4A7C15 + value;
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9;
+  x = (x ^ (x >> 27)) * 0x94D049BB133111EB;
+  return x ^ (x >> 31);
+}
+
+}  // namespace security::bindiff

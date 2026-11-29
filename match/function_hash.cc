@@ -19,28 +19,60 @@
 #include "third_party/zynamics/bindiff/match/context.h"
 
 namespace security::bindiff {
+namespace {
+
+// Raw bytes say little about a function that is a single basic block: a
+// relative jump has the same bytes wherever it is, and goes somewhere else
+// each time. Position independent bytes do not have that problem.
+bool IsHashCandidate(const FlowGraph* graph) {
+  return IsValidCandidate(graph) && graph->GetBasicBlockCount() > 0 &&
+         (graph->HasPositionIndependentHash() || !graph->IsTrivial());
+}
+
+template <typename HashT>
+bool MatchByHash(const FlowGraph* primary_parent,
+                 const FlowGraph* secondary_parent, FlowGraphs& flow_graphs_1,
+                 FlowGraphs& flow_graphs_2, MatchingContext& context,
+                 MatchingSteps& matching_steps,
+                 const MatchingStepsFlowGraph& default_steps, HashT hash) {
+  FlowGraphIntMap flow_graphs_map_1, flow_graphs_map_2;
+  for (FlowGraph* graph : flow_graphs_1) {
+    if (IsHashCandidate(graph)) {
+      flow_graphs_map_1.emplace(hash(*graph), graph);
+    }
+  }
+  for (FlowGraph* graph : flow_graphs_2) {
+    if (IsHashCandidate(graph)) {
+      flow_graphs_map_2.emplace(hash(*graph), graph);
+    }
+  }
+  return ::security::bindiff::FindFixedPoints(
+      primary_parent, secondary_parent, flow_graphs_map_1, flow_graphs_map_2,
+      &context, matching_steps, default_steps);
+}
+
+}  // namespace
 
 bool MatchingStepHash::FindFixedPoints(
     const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
     FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
     MatchingContext& context, MatchingSteps& matching_steps,
     const MatchingStepsFlowGraph& default_steps) {
-  FlowGraphIntMap flow_graphs_map_1, flow_graphs_map_2;
-  GetUnmatchedFlowGraphsByHash(flow_graphs_1, flow_graphs_map_1);
-  GetUnmatchedFlowGraphsByHash(flow_graphs_2, flow_graphs_map_2);
-  return ::security::bindiff::FindFixedPoints(
-      primary_parent, secondary_parent, flow_graphs_map_1, flow_graphs_map_2,
-      &context, matching_steps, default_steps);
+  return MatchByHash(
+      primary_parent, secondary_parent, flow_graphs_1, flow_graphs_2, context,
+      matching_steps, default_steps,
+      [](const FlowGraph& graph) { return graph.GetHash(); });
 }
 
-void MatchingStepHash::GetUnmatchedFlowGraphsByHash(
-    const FlowGraphs& flow_graphs, FlowGraphIntMap& flow_graphs_map) {
-  flow_graphs_map.clear();
-  for (FlowGraph* graph : flow_graphs) {
-    if (!graph->IsTrivial() && IsValidCandidate(graph)) {
-      flow_graphs_map.emplace(graph->GetHash(), graph);
-    }
-  }
+bool MatchingStepHashWithCallees::FindFixedPoints(
+    const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
+    FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+    MatchingContext& context, MatchingSteps& matching_steps,
+    const MatchingStepsFlowGraph& default_steps) {
+  return MatchByHash(
+      primary_parent, secondary_parent, flow_graphs_1, flow_graphs_2, context,
+      matching_steps, default_steps,
+      [](const FlowGraph& graph) { return graph.GetHashWithCallees(); });
 }
 
 }  // namespace security::bindiff

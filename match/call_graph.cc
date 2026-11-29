@@ -483,6 +483,7 @@ MatchingSteps GetDefaultMatchingSteps() {
              new MatchingStepCallSequence(MatchingStepCallSequence::SEQUENCE),
              new MatchingStepPrime(),
              new MatchingStepHash(),
+             new MatchingStepHashWithCallees(),
              new MatchingStepFunctionStringReferences(),
              new MatchingStepFunctionInstructionCount(),
              new MatchingStepSequence(),

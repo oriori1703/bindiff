@@ -242,6 +242,8 @@ add_library(bindiff_shared STATIC
   match/function_string_refs.h
   match_colors.cc
   match_colors.h
+  position_independent.cc
+  position_independent.h
   prime_signature.cc
   prime_signature.h
   reader.cc
@@ -325,6 +327,7 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
   add_executable(match_tests
     match/basic_block_instruction_count_test.cc
     match/call_graph_test.cc
+    match/function_hash_test.cc
     match/function_name_hash_test.cc
   )
   target_link_libraries(match_tests
@@ -333,6 +336,13 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
     bindiff_shared
   )
   gtest_discover_tests(match_tests)
+
+  add_executable(position_independent_test position_independent_test.cc)
+  target_link_libraries(position_independent_test
+    bindiff_test_base
+    bindiff_shared
+  )
+  gtest_discover_tests(position_independent_test)
 
   add_executable(prime_signature_test prime_signature_test.cc)
   target_link_libraries(prime_signature_test

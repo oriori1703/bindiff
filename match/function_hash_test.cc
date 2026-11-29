@@ -1,0 +1,169 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "third_party/zynamics/bindiff/match/function_hash.h"
+
+#include <map>
+#include <memory>
+
+#include "gmock/gmock.h"
+#include "gtest/gtest.h"
+#include "third_party/absl/strings/str_cat.h"
+#include "third_party/zynamics/bindiff/call_graph.h"
+#include "third_party/zynamics/bindiff/fixed_points.h"
+#include "third_party/zynamics/bindiff/flow_graph.h"
+#include "third_party/zynamics/bindiff/instruction.h"
+#include "third_party/zynamics/bindiff/match/call_graph.h"
+#include "third_party/zynamics/bindiff/match/context.h"
+#include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/test_util.h"
+#include "third_party/zynamics/binexport/util/types.h"
+
+namespace security::bindiff {
+namespace {
+
+using ::testing::ElementsAre;
+using ::testing::IsEmpty;
+using ::testing::Pair;
+
+// A single basic block that calls `callee`, if given, and returns.
+FunctionBuilder MakeFunction(Address entry_point, const char* name,
+                             uint32_t hash, const char* callee = nullptr) {
+  BasicBlockBuilder entry("entry");
+  if (callee) {
+    entry.AddInstructions({InstructionBuilder(absl::StrCat("call ", callee))
+                               .SetCallsFunction(callee)});
+  }
+  entry.AddInstructions({InstructionBuilder("ret")});
+  return FunctionBuilder(entry_point, name)
+      .SetHash(hash)
+      .SetPositionIndependentHash()
+      .AddBasicBlocks({entry});
+}
+
+class FunctionHashTest : public ::testing::Test {
+ protected:
+  template <typename StepT>
+  std::map<Address, Address> Match(DiffBinary& primary,
+                                   DiffBinary& secondary) {
+    FixedPoints fixed_points;
+    MatchingContext context(primary.call_graph, secondary.call_graph,
+                            primary.flow_graphs, secondary.flow_graphs,
+                            fixed_points);
+    StepT step;
+    MatchingSteps steps = {&step};
+    MatchingStepsFlowGraph basic_block_steps;
+    step.FindFixedPoints(/*primary_parent=*/nullptr,
+                         /*secondary_parent=*/nullptr, primary.flow_graphs,
+                         secondary.flow_graphs, context, steps,
+                         basic_block_steps);
+    std::map<Address, Address> matches;
+    for (const FixedPoint& fixed_point : fixed_points) {
+      matches[fixed_point.GetPrimary()->GetEntryPointAddress()] =
+          fixed_point.GetSecondary()->GetEntryPointAddress();
+    }
+    for (FlowGraph* flow_graph : primary.flow_graphs) {
+      flow_graph->ResetMatches();
+    }
+    for (FlowGraph* flow_graph : secondary.flow_graphs) {
+      flow_graph->ResetMatches();
+    }
+    return matches;
+  }
+
+  Instruction::Cache cache_;
+};
+
+TEST_F(FunctionHashTest, MatchesSingleBasicBlockWhenPositionIndependent) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({MakeFunction(0x1000, "a", 11),
+                                    MakeFunction(0x2000, "b", 22)})
+                     .Build(cache_);
+  auto secondary = DiffBinaryBuilder()
+                       .AddFunctions({MakeFunction(0x5000, "b", 22),
+                                      MakeFunction(0x6000, "a", 11)})
+                       .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x6000), Pair(0x2000, 0x5000)));
+}
+
+TEST_F(FunctionHashTest, SkipsSingleBasicBlockWithRawBytes) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({MakeFunction(0x1000, "a", 11)
+                                        .SetPositionIndependentHash(false)})
+                     .Build(cache_);
+  auto secondary = DiffBinaryBuilder()
+                       .AddFunctions({MakeFunction(0x5000, "a", 11)
+                                          .SetPositionIndependentHash(false)})
+                       .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary), IsEmpty());
+  EXPECT_THAT(Match<MatchingStepHashWithCallees>(*primary, *secondary),
+              IsEmpty());
+}
+
+// Two callers with the same bytes are told apart by what they call, whether
+// the callee is known by its name or by its own bytes.
+TEST_F(FunctionHashTest, CalleesDisambiguateEqualBytes) {
+  auto primary =
+      DiffBinaryBuilder()
+          .AddFunctions({
+              MakeFunction(0x1000, "caller_1", 7, "named"),
+              MakeFunction(0x2000, "caller_2", 7, "unnamed"),
+              MakeFunction(0x3000, "named", 100).SetRealName(),
+              MakeFunction(0x4000, "unnamed", 200),
+          })
+          .Build(cache_);
+  auto secondary =
+      DiffBinaryBuilder()
+          .AddFunctions({
+              MakeFunction(0x5000, "caller_2", 7, "unnamed"),
+              MakeFunction(0x6000, "caller_1", 7, "named"),
+              // Other bytes: the name is what identifies this callee.
+              MakeFunction(0x7000, "named", 101).SetRealName(),
+              MakeFunction(0x8000, "unnamed", 200),
+          })
+          .Build(cache_);
+
+  // The plain hash cannot tell the callers apart and leaves them alone.
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x4000, 0x8000)));
+  EXPECT_THAT(Match<MatchingStepHashWithCallees>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x6000), Pair(0x2000, 0x5000),
+                          Pair(0x4000, 0x8000)));
+}
+
+// A change two calls down is still part of the hash.
+TEST_F(FunctionHashTest, CalleeHashCoversIndirectCallees) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({
+                         MakeFunction(0x1000, "top", 1, "middle"),
+                         MakeFunction(0x2000, "middle", 2, "bottom"),
+                         MakeFunction(0x3000, "bottom", 3),
+                     })
+                     .Build(cache_);
+  auto secondary = DiffBinaryBuilder()
+                       .AddFunctions({
+                           MakeFunction(0x5000, "top", 1, "middle"),
+                           MakeFunction(0x6000, "middle", 2, "bottom"),
+                           MakeFunction(0x7000, "bottom", 4),
+                       })
+                       .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHashWithCallees>(*primary, *secondary),
+              IsEmpty());
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
+}
+
+}  // namespace
+}  // namespace security::bindiff

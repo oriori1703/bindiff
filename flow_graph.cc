@@ -41,6 +41,7 @@
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
 #include "third_party/zynamics/bindiff/instruction.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 #include "third_party/zynamics/bindiff/prime_signature.h"
 #include "third_party/zynamics/binexport/binexport.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
@@ -234,6 +235,10 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   Address computed_instruction_address = 0;
   int last_instruction_index = 0;
   std::string function_bytes;
+  PositionIndependentEncoder encoder(
+      proto.meta_information().architecture_name());
+  flow_graph->position_independent_ = encoder.position_independent();
+  std::vector<Address> direct_branches;
   std::vector<VertexInfo> temp_vertices(
       proto_flow_graph.basic_block_index_size());
   std::vector<Address> temp_addresses(temp_vertices.size());
@@ -288,7 +293,13 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
         flow_graph->instructions_.emplace_back(&instruction_cache,
                                                instruction_address, mnemonic,
                                                instruction_prime);
-        basic_block_bytes += proto_instruction.raw_bytes();
+        if (const auto branch_target =
+                encoder.Append(instruction_address,
+                               proto_instruction.raw_bytes(),
+                               &basic_block_bytes);
+            branch_target) {
+          direct_branches.push_back(*branch_target);
+        }
 
         if (proto_instruction.call_target_size() > 0 &&
             vertex_info.call_target_start_ ==
@@ -324,10 +335,21 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
     function_bytes += basic_block_bytes;
   }
 
-  flow_graph->byte_hash_ = GetSdbmHash(function_bytes);
+  flow_graph->byte_hash_ = GetStableHash(function_bytes);
 
   if (!std::is_sorted(temp_addresses.begin(), temp_addresses.end())) {
     return absl::FailedPreconditionError("Basic blocks not sorted by address");
+  }
+
+  for (const Address target : direct_branches) {
+    // A branch to the start of another function, as opposed to one of the
+    // basic blocks collected above.
+    if (target != flow_graph->entry_point_address_ &&
+        !std::binary_search(temp_addresses.begin(), temp_addresses.end(),
+                            target) &&
+        call_graph.GetVertex(target) != CallGraph::kInvalidVertex) {
+      flow_graph->branch_targets_.push_back(target);
+    }
   }
 
   using EdgeDescriptor =
@@ -692,7 +714,39 @@ void FlowGraph::ResetMatches() {
   SetFixedPoint(nullptr);
 }
 
-uint32_t FlowGraph::GetHash() const { return byte_hash_; }
+uint64_t FlowGraph::GetHash() const { return byte_hash_; }
+
+uint64_t FlowGraph::GetHashWithCallees(int depth) const {
+  if (depth <= 0) {
+    return byte_hash_;
+  }
+  const uint8_t valid_bit = 1 << (depth - 1);
+  if (callee_hashes_valid_ & valid_bit) {
+    return callee_hashes_[depth - 1];
+  }
+  uint64_t hash = byte_hash_;
+  for (const auto* targets : {&call_targets_, &branch_targets_}) {
+    // Keeps the calls apart from the branches.
+    hash = CombineStableHash(hash, targets->size());
+    for (const Address target : *targets) {
+      const CallGraph::Vertex vertex = call_graph_->GetVertex(target);
+      uint64_t callee = 0;
+      if (vertex == CallGraph::kInvalidVertex) {
+        callee = 1;
+      } else if (call_graph_->HasRealName(vertex)) {
+        callee = GetStableHash(call_graph_->GetName(vertex));
+      } else if (const FlowGraph* flow_graph =
+                     call_graph_->GetFlowGraph(vertex);
+                 flow_graph) {
+        callee = flow_graph->GetHashWithCallees(depth - 1);
+      }
+      hash = CombineStableHash(hash, callee);
+    }
+  }
+  callee_hashes_[depth - 1] = hash;
+  callee_hashes_valid_ |= valid_bit;
+  return hash;
+}
 
 bool FlowGraph::IsTrivial() const { return GetMdIndex() == 0; }
 

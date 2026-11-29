@@ -1,0 +1,139 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "third_party/zynamics/bindiff/position_independent.h"
+
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "gmock/gmock.h"
+#include "gtest/gtest.h"
+#include "third_party/zynamics/binexport/util/types.h"
+
+namespace security::bindiff {
+namespace {
+
+using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::Ne;
+using ::testing::Optional;
+
+constexpr uint32_t kRet = 0xD65F03C0;
+constexpr uint32_t kNop = 0xD503201F;
+
+std::string Bytes(uint32_t word) {
+  return {static_cast<char>(word), static_cast<char>(word >> 8),
+          static_cast<char>(word >> 16), static_cast<char>(word >> 24)};
+}
+
+// ADRP Xd to the page `page` pages away.
+uint32_t Adrp(int rd, uint32_t page) {
+  return 0x90000000 | (page & 3) << 29 | (page >> 2) << 5 | rd;
+}
+uint32_t AddImm(int rd, int rn, uint32_t imm) {
+  return 0x91000000 | imm << 10 | rn << 5 | rd;
+}
+// LDR Xt, [Xn, #offset]
+uint32_t Ldr(int rt, int rn, uint32_t offset) {
+  return 0xF9400000 | (offset / 8) << 10 | rn << 5 | rt;
+}
+uint32_t Bl(int32_t words) { return 0x94000000 | (words & 0x03FFFFFF); }
+uint32_t B(int32_t words) { return 0x14000000 | (words & 0x03FFFFFF); }
+
+std::string Encode(Address address, std::initializer_list<uint32_t> words,
+                   std::vector<Address>* branches = nullptr,
+                   const char* architecture = "ARM-64") {
+  PositionIndependentEncoder encoder(architecture);
+  std::string out;
+  for (const uint32_t word : words) {
+    const auto target = encoder.Append(address, Bytes(word), &out);
+    if (target && branches) {
+      branches->push_back(*target);
+    }
+    address += 4;
+  }
+  return out;
+}
+
+TEST(PositionIndependentEncoderTest, OtherArchitecturesPassThrough) {
+  PositionIndependentEncoder encoder("x86-64");
+  EXPECT_FALSE(encoder.position_independent());
+  std::string out;
+  EXPECT_THAT(encoder.Append(0x1000, Bytes(Bl(4)), &out), Eq(std::nullopt));
+  EXPECT_THAT(out, Eq(Bytes(Bl(4))));
+}
+
+TEST(PositionIndependentEncoderTest, RecognizesAArch64Names) {
+  EXPECT_TRUE(PositionIndependentEncoder("ARM-64").position_independent());
+  EXPECT_TRUE(PositionIndependentEncoder("aarch64").position_independent());
+  EXPECT_FALSE(PositionIndependentEncoder("ARM-32").position_independent());
+}
+
+TEST(PositionIndependentEncoderTest, CallsDoNotDependOnDistance) {
+  EXPECT_THAT(Encode(0x1000, {Bl(4), kRet}),
+              Eq(Encode(0x8000, {Bl(-200), kRet})));
+  EXPECT_THAT(Encode(0x1000, {Bl(4), kRet}), Ne(Encode(0x1000, {kNop, kRet})));
+}
+
+TEST(PositionIndependentEncoderTest, ReportsBranchesButNotCalls) {
+  std::vector<Address> branches;
+  Encode(0x1000, {Bl(4), B(0x100), /* CBZ X0, +8 */ 0xB4000040}, &branches);
+  EXPECT_THAT(branches, ElementsAre(0x1004 + 0x400, 0x1008 + 8));
+}
+
+TEST(PositionIndependentEncoderTest, AddressPairsDoNotDependOnTarget) {
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 0x123), AddImm(8, 8, 0x456)}),
+              Eq(Encode(0x2000, {Adrp(8, 0x77), AddImm(8, 8, 0x8)})));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 0x123), Ldr(0, 8, 0x10)}),
+              Eq(Encode(0x2000, {Adrp(8, 0x77), Ldr(0, 8, 0x7f8)})));
+  // The register matters.
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 0x123), AddImm(8, 8, 0x456)}),
+              Ne(Encode(0x1000, {Adrp(9, 0x123), AddImm(9, 9, 0x456)})));
+}
+
+TEST(PositionIndependentEncoderTest, PageRegisterIsTrackedAcrossInstructions) {
+  // Two fields of the same page, with an unrelated instruction in between.
+  EXPECT_THAT(
+      Encode(0x1000, {Adrp(19, 1), kNop, Ldr(0, 19, 0x10), Ldr(1, 19, 0x18)}),
+      Eq(Encode(0x1000,
+                {Adrp(19, 2), kNop, Ldr(0, 19, 0x20), Ldr(1, 19, 0x28)})));
+}
+
+TEST(PositionIndependentEncoderTest, OrdinaryOffsetsAreKept) {
+  EXPECT_THAT(Encode(0x1000, {Ldr(0, 8, 0x10)}),
+              Ne(Encode(0x1000, {Ldr(0, 8, 0x18)})));
+  EXPECT_THAT(Encode(0x1000, {AddImm(1, 2, 4)}),
+              Ne(Encode(0x1000, {AddImm(1, 2, 8)})));
+  // The page register was overwritten before the load.
+  EXPECT_THAT(
+      Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x10), Ldr(0, 8, 0x10)}),
+      Ne(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x10), Ldr(0, 8, 0x18)})));
+  // A call clobbers X8 but not X19.
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), Bl(4), Ldr(0, 8, 0x10)}),
+              Ne(Encode(0x1000, {Adrp(8, 1), Bl(4), Ldr(0, 8, 0x18)})));
+  EXPECT_THAT(Encode(0x1000, {Adrp(19, 1), Bl(4), Ldr(0, 19, 0x10)}),
+              Eq(Encode(0x1000, {Adrp(19, 1), Bl(4), Ldr(0, 19, 0x18)})));
+}
+
+TEST(StableHashTest, CombineDependsOnOrder) {
+  EXPECT_THAT(GetStableHash("abc"), Ne(GetStableHash("abd")));
+  EXPECT_THAT(CombineStableHash(CombineStableHash(1, 2), 3),
+              Ne(CombineStableHash(CombineStableHash(1, 3), 2)));
+}
+
+}  // namespace
+}  // namespace security::bindiff

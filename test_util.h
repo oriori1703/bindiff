@@ -65,6 +65,9 @@ struct FlowGraphPeer {
   Instructions& instructions() { return flow_graph.instructions_; }
   FlowGraph::CallTargets& call_targets() { return flow_graph.call_targets_; }
   void set_byte_hash(uint32_t hash) { flow_graph.byte_hash_ = hash; }
+  void set_position_independent(bool value) {
+    flow_graph.position_independent_ = value;
+  }
   void set_string_references(uint32_t hash) {
     flow_graph.string_references_ = hash;
   }
@@ -163,6 +166,12 @@ class FunctionBuilder {
     return *this;
   }
 
+  // Marks the hash as one that does not depend on the function's address.
+  FunctionBuilder& SetPositionIndependentHash(bool value = true) {
+    position_independent_hash_ = value;
+    return *this;
+  }
+
   FunctionBuilder& SetRealName(bool real_name = true) {
     real_name_ = real_name;
     return *this;
@@ -183,6 +192,7 @@ class FunctionBuilder {
   uint32_t byte_hash_ = 1;
   uint32_t string_references_ = 1;
   bool real_name_ = false;
+  bool position_independent_hash_ = false;
 };
 
 // Holder struct for one side of a diff.

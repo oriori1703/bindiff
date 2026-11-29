@@ -19,9 +19,10 @@
 
 namespace security::bindiff {
 
-// Matches functions based on a hash of the original raw function bytes. Thus
-// two functions matched by this algorithm should be identical on the byte
-// level.
+// Matches functions based on a hash of the function bytes, see
+// FlowGraph::GetHash(). Two functions matched by this algorithm are identical
+// on the byte level, up to the addresses they refer to where the hash is
+// position independent.
 class MatchingStepHash : public MatchingStep {
  public:
   MatchingStepHash()
@@ -32,10 +33,22 @@ class MatchingStepHash : public MatchingStep {
                        FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
                        MatchingContext& context, MatchingSteps& matching_steps,
                        const MatchingStepsFlowGraph& default_steps) override;
+};
 
- private:
-  void GetUnmatchedFlowGraphsByHash(const FlowGraphs& flow_graphs,
-                                    FlowGraphIntMap& flow_graphs_map);
+// Like MatchingStepHash, but the hash also covers the functions called, see
+// FlowGraph::GetHashWithCallees(). Among functions with the same bytes this
+// tells apart the ones that call different functions.
+class MatchingStepHashWithCallees : public MatchingStep {
+ public:
+  MatchingStepHashWithCallees()
+      : MatchingStep("function: hash matching (with callees)",
+                     "Function: Hash with Callees") {}
+
+  bool FindFixedPoints(const FlowGraph* primary_parent,
+                       const FlowGraph* secondary_parent,
+                       FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+                       MatchingContext& context, MatchingSteps& matching_steps,
+                       const MatchingStepsFlowGraph& default_steps) override;
 };
 
 }  // namespace security::bindiff

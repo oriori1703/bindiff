@@ -28,6 +28,10 @@
    "confidence": 1
   },
   {
+   "name": "function: hash matching (with callees)",
+   "confidence": 1
+  },
+  {
    "name": "function: hash matching",
    "confidence": 1
   },

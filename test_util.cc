@@ -41,6 +41,7 @@ void BinDiffEnvironment::SetUp() {
   config.Clear();
   for (const auto& [name, confidence] :
        std::initializer_list<std::pair<std::string, double>>{
+           {"function: hash matching (with callees)", 1.0},
            {"function: hash matching", 1.0},
            {"function: edges flowgraph MD index", 1.0},
            {"function: edges callgraph MD index", 0.9},
@@ -140,6 +141,7 @@ std::unique_ptr<FlowGraph> FunctionBuilder::Build(CallGraph& call_graph,
   }
   FlowGraphPeer flow_graph_peer(*flow_graph);
   flow_graph_peer.set_byte_hash(byte_hash_);
+  flow_graph_peer.set_position_independent(position_independent_hash_);
   flow_graph_peer.set_string_references(string_references_);
 
   absl::flat_hash_map<std::string, Address> function_addresses;
