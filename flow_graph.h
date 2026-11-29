@@ -243,6 +243,13 @@ class FlowGraph {
     return GetHashWithCallees(kCalleeHashDepth);
   }
 
+  // Like GetHash(), but also covers the callees as far as they are known at
+  // this point of the matching: by its name if a callee has a real one, by the
+  // function it has been matched with if it has been matched, and by its own
+  // hash otherwise. The value is the same for a function and its counterpart
+  // in the other binary only while both see the same matches.
+  uint64_t GetHashWithMatchedCallees() const;
+
   // O(1) The function accesses a call graph vertex in order to retrieve the
   // name.
   const std::string& GetName() const;

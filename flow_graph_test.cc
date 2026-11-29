@@ -77,11 +77,11 @@ struct TestEdge {
 };
 
 // One AArch64 function at 0x1000 with the given basic blocks, laid out one
-// after the other.
+// after the other with `gap` unused bytes in between.
 class LoadedFunction {
  public:
   LoadedFunction(std::initializer_list<TestBasicBlock> basic_blocks,
-                 std::initializer_list<TestEdge> edges) {
+                 std::initializer_list<TestEdge> edges, int gap = 0) {
     BinExport2 proto;
     proto.mutable_meta_information()->set_architecture_name("ARM-64");
     proto.mutable_call_graph()->add_vertex()->set_address(0x1000);
@@ -112,6 +112,7 @@ class LoadedFunction {
       }
       range->set_end_index(proto.instruction_size());
       proto_flow_graph->add_basic_block_index(proto.basic_block_size() - 1);
+      address += gap;
     }
     proto_flow_graph->set_entry_basic_block_index(0);
     for (const auto& edge : edges) {
@@ -172,6 +173,15 @@ TEST(FlowGraphFromProtoTest, JoinsBasicBlocksThatOnlyFollowEachOther) {
   EXPECT_EQ(split->GetBasicBlockCount(), 1);
   EXPECT_EQ(split->GetInstructionCount(), 4);
   ExpectSameCode(*split, *whole);
+
+  // Basic blocks that lie apart stay apart: whether they end up next to each
+  // other is a matter of layout.
+  LoadedFunction apart({{{"MOV", {kMovX0X1}}},
+                        {{"MOV", {kMovX0X1}}, {"MOV", {kMovX0X1}}},
+                        {{"RET", {kRet}}}},
+                       {{0, 1, kUnconditional}, {1, 2, kUnconditional}},
+                       /*gap=*/16);
+  EXPECT_EQ(apart->GetBasicBlockCount(), 3);
 }
 
 TEST(FlowGraphFromProtoTest, KeepsBasicBlocksWithSeveralWaysInOrOut) {

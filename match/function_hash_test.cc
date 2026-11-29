@@ -135,12 +135,48 @@ TEST_F(FunctionHashTest, CalleesDisambiguateEqualBytes) {
           })
           .Build(cache_);
 
-  // The plain hash cannot tell the callers apart and leaves them alone.
-  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
-              ElementsAre(Pair(0x4000, 0x8000)));
   EXPECT_THAT(Match<MatchingStepHashWithCallees>(*primary, *secondary),
               ElementsAre(Pair(0x1000, 0x6000), Pair(0x2000, 0x5000),
                           Pair(0x4000, 0x8000)));
+  // The plain hash is the same for both callers. It tells them apart by their
+  // callees as well, as far as it knows them.
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x6000), Pair(0x2000, 0x5000),
+                          Pair(0x4000, 0x8000)));
+}
+
+// Copies of the same code that nothing tells apart are paired in address
+// order, and a copy without a counterpart is left over.
+TEST_F(FunctionHashTest, PairsIndistinguishableCopiesInAddressOrder) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({MakeFunction(0x1000, "a", 7),
+                                    MakeFunction(0x2000, "b", 7),
+                                    MakeFunction(0x3000, "c", 7)})
+                     .Build(cache_);
+  auto secondary = DiffBinaryBuilder()
+                       .AddFunctions({MakeFunction(0x5000, "a", 7),
+                                      MakeFunction(0x6000, "b", 7)})
+                       .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHashWithCallees>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
+}
+
+// Copies of the same code that call functions with different code are not
+// taken for each other.
+TEST_F(FunctionHashTest, DoesNotPairCopiesWithDifferentCallees) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({MakeFunction(0x1000, "a", 7, "x"),
+                                    MakeFunction(0x2000, "b", 7, "x"),
+                                    MakeFunction(0x3000, "x", 100)})
+                     .Build(cache_);
+  auto secondary = DiffBinaryBuilder()
+                       .AddFunctions({MakeFunction(0x5000, "a", 7, "y"),
+                                      MakeFunction(0x6000, "b", 7, "y"),
+                                      MakeFunction(0x7000, "y", 101)})
+                       .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary), IsEmpty());
 }
 
 // A change two calls down is still part of the hash.

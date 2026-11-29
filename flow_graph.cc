@@ -208,18 +208,22 @@ int GetInternalCommentOperandNum(int operand_num, Comment::Type type,
 }
 
 // Joins a basic block with the one before it if control can only pass from the
-// one to the other: the earlier block's single way out is an unconditional
-// edge to the later block, and nothing else in this function leads there.
+// one to the other: the later block starts where the earlier one ends, the
+// earlier block's single way out is an unconditional edge to the later block,
+// and nothing else in this function leads there. Two blocks that merely end up
+// next to each other are left alone, as that depends on how the code was laid
+// out.
 //
 // BinExport ends a basic block wherever any function of the binary branches
 // to, so where the blocks of a function end depends on what other functions
 // do. Two builds then cut the same, unchanged function into different basic
-// blocks. `vertices`, `addresses` and `bytes` are per basic block, in address
-// order. `edges` holds indices into them.
+// blocks. `vertices`, `addresses`, `end_addresses` and `bytes` are per basic
+// block, in address order. `edges` holds indices into them.
 template <typename VertexInfoT, typename EdgeDescriptorT, typename EdgeInfoT>
 void MergeFallThroughBasicBlocks(size_t entry_vertex,
                                  std::vector<VertexInfoT>* vertices,
                                  std::vector<Address>* addresses,
+                                 const std::vector<Address>& end_addresses,
                                  std::vector<std::string>* bytes,
                                  std::vector<EdgeDescriptorT>* edges,
                                  std::vector<EdgeInfoT>* edge_properties) {
@@ -240,6 +244,7 @@ void MergeFallThroughBasicBlocks(size_t entry_vertex,
   for (size_t i = 0; i < edges->size(); ++i) {
     const auto [source, target] = (*edges)[i];
     if (target == source + 1 && target != entry_vertex &&
+        (*addresses)[target] == end_addresses[source] &&
         out_degree[source] == 1 && in_degree[target] == 1 &&
         (*edge_properties)[i].flags_ == FlowGraph::EDGE_UNCONDITIONAL) {
       joining_edge[target] = i;
@@ -333,6 +338,8 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
       proto_flow_graph.basic_block_index_size());
   std::vector<Address> temp_addresses(temp_vertices.size());
   std::vector<std::string> temp_bytes(temp_vertices.size());
+  // The address after the last instruction of each basic block.
+  std::vector<Address> temp_end_addresses(temp_vertices.size());
   auto& comments = call_graph.comments();
   for (int basic_block_index = 0;
        basic_block_index < proto_flow_graph.basic_block_index_size();
@@ -427,6 +434,7 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
 
     temp_addresses[basic_block_index] =
         flow_graph->instructions_[vertex_info.instruction_start_].GetAddress();
+    temp_end_addresses[basic_block_index] = computed_instruction_address;
     flow_graph->prime_ += vertex_info.prime_;
     function_bytes += basic_block_bytes;
   }
@@ -469,7 +477,8 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
 
   MergeFallThroughBasicBlocks(
       FindVertex(temp_addresses, flow_graph->entry_point_address_),
-      &temp_vertices, &temp_addresses, &temp_bytes, &edges, &edge_properties);
+      &temp_vertices, &temp_addresses, temp_end_addresses, &temp_bytes, &edges,
+      &edge_properties);
   for (size_t i = 0; i < temp_vertices.size(); ++i) {
     temp_vertices[i].basic_block_hash_ = GetSdbmHash(temp_bytes[i]);
   }
@@ -850,6 +859,34 @@ void FlowGraph::ResetMatches() {
 }
 
 uint64_t FlowGraph::GetHash() const { return byte_hash_; }
+
+uint64_t FlowGraph::GetHashWithMatchedCallees() const {
+  uint64_t hash = byte_hash_;
+  for (const auto* targets : {&call_targets_, &branch_targets_}) {
+    hash = CombineStableHash(hash, targets->size());
+    for (const Address target : *targets) {
+      const CallGraph::Vertex vertex = call_graph_->GetVertex(target);
+      uint64_t callee = 0;
+      if (vertex == CallGraph::kInvalidVertex) {
+        callee = 1;
+      } else if (call_graph_->HasRealName(vertex)) {
+        callee = GetStableHash(call_graph_->GetName(vertex));
+      } else if (const FlowGraph* flow_graph =
+                     call_graph_->GetFlowGraph(vertex);
+                 flow_graph) {
+        // A match is known to both sides by the address of its primary
+        // function.
+        const FixedPoint* fixed_point = flow_graph->GetFixedPoint();
+        callee = fixed_point
+                     ? CombineStableHash(
+                           2, fixed_point->GetPrimary()->GetEntryPointAddress())
+                     : flow_graph->GetHash();
+      }
+      hash = CombineStableHash(hash, callee);
+    }
+  }
+  return hash;
+}
 
 uint64_t FlowGraph::GetHashWithCallees(int depth) const {
   if (depth <= 0) {
