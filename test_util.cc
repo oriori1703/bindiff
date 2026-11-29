@@ -55,6 +55,7 @@ void BinDiffEnvironment::SetUp() {
            // {"function: edges proximity MD index", 0.7},
            {"function: relaxed MD index matching", 0.7},
            {"function: instruction count", 0.4},
+           {"function: code similarity", 0.6},
            {"function: address sequence", 0.4},
            {"function: string references", 0.7},
            {"function: loop count matching", 0.6},

@@ -42,7 +42,9 @@ class MatchingStepCallSequence : public MatchingStep {
                                   accuracy == EXACT      ? "Exact)"
                                   : accuracy == TOPOLOGY ? "Topology)"
                                                          : "Sequence)")),
-        accuracy_(accuracy) {}
+        accuracy_(accuracy) {
+    requires_similar_code_ = true;
+  }
 
   bool FindFixedPoints(const FlowGraph* primary_parent,
                        const FlowGraph* secondary_parent,

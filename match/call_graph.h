@@ -83,12 +83,18 @@ class MatchingStep {
   // second time, after the matches it was sure of have been followed up.
   bool resolves_ties() const { return resolves_ties_; }
 
+  // Whether the step goes by where a function is, and not by anything about
+  // the function. Two functions it would match then also have to have code in
+  // common, where that can be told, see GetCodeSimilarity().
+  bool requires_similar_code() const { return requires_similar_code_; }
+
  protected:
   std::string name_;
   std::string display_name_;
   double confidence_ = 0.0;
   bool strict_equivalence_ = false;
   bool resolves_ties_ = false;
+  bool requires_similar_code_ = false;
 };
 
 struct EdgeFeature {

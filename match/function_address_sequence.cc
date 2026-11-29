@@ -14,18 +14,12 @@
 
 #include "third_party/zynamics/bindiff/match/function_address_sequence.h"
 
-#include <cstddef>
 #include <cstdint>
-#include <map>
-#include <vector>
 
 #include "third_party/zynamics/bindiff/differ.h"
-#include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
-#include "third_party/zynamics/bindiff/match/flow_graph.h"
-#include "third_party/zynamics/bindiff/match/function_hash.h"
 #include "third_party/zynamics/bindiff/statistics.h"
 
 namespace security::bindiff {
@@ -35,50 +29,13 @@ bool MatchingStepSequence::FindFixedPoints(
     FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
     MatchingContext& context, MatchingSteps& matching_steps,
     const MatchingStepsFlowGraph& default_steps) {
-  // Position is all that is left to go by here, so make sure at least that
-  // functions with the same code are taken for each other and not for a
-  // neighbor: pair those first, in address order.
-  bool discovered = false;
-  const MatchingStep* step = matching_steps.front();
-  using SameCode = std::map<uint64_t, std::vector<FlowGraph*>>;
-  const auto group_by_hash = [](const FlowGraphs& flow_graphs) {
-    SameCode same_code;
-    for (FlowGraph* flow_graph : flow_graphs) {
-      if (flow_graph->GetBasicBlockCount() && IsValidCandidate(flow_graph) &&
-          flow_graph->HasPositionIndependentHash()) {
-        same_code[flow_graph->GetHash()].push_back(flow_graph);
-      }
-    }
-    return same_code;
-  };
-  const SameCode same_code_1 = group_by_hash(flow_graphs_1);
-  const SameCode same_code_2 = group_by_hash(flow_graphs_2);
-  for (const auto& [hash, primary] : same_code_1) {
-    const auto found = same_code_2.find(hash);
-    if (found == same_code_2.end()) {
-      continue;
-    }
-    const auto& secondary = found->second;
-    for (size_t i = 0; i < primary.size() && i < secondary.size(); ++i) {
-      if (auto [fixed_point_it, inserted] =
-              context.AddFixedPoint(primary[i], secondary[i], step->name());
-          inserted) {
-        FixedPoint& fixed_point = const_cast<FixedPoint&>(*fixed_point_it);
-        FindFixedPointsBasicBlock(&fixed_point, &context, default_steps);
-        UpdateFixedPointConfidence(fixed_point);
-        discovered = true;
-      }
-    }
-  }
-
   FlowGraphIntMap flow_graphs_map_1;
   FlowGraphIntMap flow_graphs_map_2;
   GetUnmatchedFlowGraphsByAddress(flow_graphs_1, flow_graphs_map_1);
   GetUnmatchedFlowGraphsByAddress(flow_graphs_2, flow_graphs_map_2);
   return ::security::bindiff::FindFixedPoints(
-             primary_parent, secondary_parent, flow_graphs_map_1,
-             flow_graphs_map_2, &context, matching_steps, default_steps) ||
-         discovered;
+      primary_parent, secondary_parent, flow_graphs_map_1, flow_graphs_map_2,
+      &context, matching_steps, default_steps);
 }
 
 void MatchingStepSequence::GetUnmatchedFlowGraphsByAddress(

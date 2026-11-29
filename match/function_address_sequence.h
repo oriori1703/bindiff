@@ -32,6 +32,7 @@ class MatchingStepSequence : public MatchingStep {
       : MatchingStep("function: address sequence",
                      "Function: Address Sequence") {
     strict_equivalence_ = true;
+    requires_similar_code_ = true;
   }
 
   bool FindFixedPoints(const FlowGraph* primary_parent,

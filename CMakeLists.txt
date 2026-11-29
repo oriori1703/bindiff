@@ -225,6 +225,8 @@ add_library(bindiff_shared STATIC
   match/function_call_graph_mdindex_relaxed.h
   match/function_call_sequence.cc
   match/function_call_sequence.h
+  match/function_code_similarity.cc
+  match/function_code_similarity.h
   match/function_flow_graph_edges_mdindex.h
   match/function_flow_graph_mdindex.cc
   match/function_flow_graph_mdindex.h

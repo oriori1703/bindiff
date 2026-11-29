@@ -42,6 +42,7 @@
 #include "third_party/zynamics/bindiff/match/function_call_graph_mdindex.h"
 #include "third_party/zynamics/bindiff/match/function_call_graph_mdindex_relaxed.h"
 #include "third_party/zynamics/bindiff/match/function_call_sequence.h"
+#include "third_party/zynamics/bindiff/match/function_code_similarity.h"
 #include "third_party/zynamics/bindiff/match/function_flow_graph_edges_mdindex.h"
 #include "third_party/zynamics/bindiff/match/function_flow_graph_mdindex.h"
 #include "third_party/zynamics/bindiff/match/function_hash.h"
@@ -333,6 +334,13 @@ bool FindFixedPointsInGroups(
 
 bool CheckExtraConditions(const FlowGraph* primary, const FlowGraph* secondary,
                           const MatchingStep* step) {
+  if (step->requires_similar_code()) {
+    // Negative if the code of either cannot be compared.
+    const double similarity = GetCodeSimilarity(*primary, *secondary);
+    if (similarity >= 0.0 && similarity < kMinCodeSimilarityForPosition) {
+      return false;
+    }
+  }
   if (!step->strict_equivalence()) {
     return true;
   }
@@ -633,6 +641,7 @@ MatchingSteps GetDefaultMatchingSteps() {
              new MatchingStepHash(),
              new MatchingStepHashWithCallees(),
              new MatchingStepHashWithInlinedCallees(),
+             new MatchingStepCodeSimilarity(),
              new MatchingStepFunctionStringReferences(),
              new MatchingStepFunctionInstructionCount(),
              new MatchingStepSequence(),

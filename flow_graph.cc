@@ -1160,36 +1160,55 @@ void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
   }
 }
 
+std::string FlowGraph::GetInlinedBytes() const {
+  std::string inlined;
+  inlined.reserve(raw_bytes_.size());
+  std::vector<BlockStart> block_starts;
+  size_t budget = kMaxInlinedBytesPerFunction;
+  AppendInlined(0, /*as_callee=*/false, &budget, &inlined, &block_starts);
+  // Make the bytes position independent only now. An address can be put
+  // together across what used to be a call, its page loaded in a fragment
+  // and the offset added in the function.
+  PositionIndependentEncoder encoder("aarch64");
+  std::string bytes;
+  bytes.reserve(inlined.size());
+  auto block_start = block_starts.begin();
+  for (size_t i = 0; i + 4 <= inlined.size(); i += 4) {
+    for (; block_start != block_starts.end() && block_start->offset <= i;
+         ++block_start) {
+      encoder.set_page_registers(block_start->page_registers);
+    }
+    encoder.Append(/*address=*/0, absl::string_view(inlined).substr(i, 4),
+                   &bytes);
+  }
+  return bytes;
+}
+
 uint64_t FlowGraph::GetHashWithInlinedCallees() const {
   if (!position_independent_ || raw_bytes_.empty() ||
       raw_bytes_.size() % 4 != 0) {
     return byte_hash_;
   }
   if (!inlined_hash_valid_) {
-    std::string inlined;
-    inlined.reserve(raw_bytes_.size());
-    std::vector<BlockStart> block_starts;
-    size_t budget = kMaxInlinedBytesPerFunction;
-    AppendInlined(0, /*as_callee=*/false, &budget, &inlined, &block_starts);
-    // Make the bytes position independent only now. An address can be put
-    // together across what used to be a call, its page loaded in a fragment
-    // and the offset added in the function.
-    PositionIndependentEncoder encoder("aarch64");
-    std::string bytes;
-    bytes.reserve(inlined.size());
-    auto block_start = block_starts.begin();
-    for (size_t i = 0; i + 4 <= inlined.size(); i += 4) {
-      for (; block_start != block_starts.end() && block_start->offset <= i;
-           ++block_start) {
-        encoder.set_page_registers(block_start->page_registers);
-      }
-      encoder.Append(/*address=*/0, absl::string_view(inlined).substr(i, 4),
-                     &bytes);
-    }
-    inlined_hash_ = GetStableHash(bytes);
+    inlined_hash_ = GetStableHash(GetInlinedBytes());
     inlined_hash_valid_ = true;
   }
   return inlined_hash_;
+}
+
+std::vector<uint32_t> FlowGraph::GetInlinedWords() const {
+  std::vector<uint32_t> words;
+  if (!position_independent_ || raw_bytes_.empty() ||
+      raw_bytes_.size() % 4 != 0) {
+    return words;
+  }
+  const std::string bytes = GetInlinedBytes();
+  words.reserve(bytes.size() / 4);
+  for (size_t i = 0; i + 4 <= bytes.size(); i += 4) {
+    words.push_back(WordAt(bytes, i));
+  }
+  std::sort(words.begin(), words.end());
+  return words;
 }
 
 uint64_t FlowGraph::GetHashWithMatchedCallees() const {

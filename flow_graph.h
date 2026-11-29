@@ -252,6 +252,11 @@ class FlowGraph {
   // Only available with a position independent hash, GetHash() otherwise.
   uint64_t GetHashWithInlinedCallees() const;
 
+  // The words of the bytes that GetHashWithInlinedCallees() is the hash of,
+  // sorted, for telling how much two functions have in common. Empty without
+  // a position independent hash.
+  std::vector<uint32_t> GetInlinedWords() const;
+
   // Like GetHash(), but also covers the callees as far as they are known at
   // this point of the matching: by its name if a callee has a real one, by the
   // function it has been matched with if it has been matched, and by its own
@@ -274,6 +279,7 @@ class FlowGraph {
   void Init();
   void MarkLoops();
   uint64_t GetHashWithCallees(int depth) const;
+  std::string GetInlinedBytes() const;
 
   // Where a basic block starts in a sequence of instruction bytes, and which
   // registers hold a page address there.

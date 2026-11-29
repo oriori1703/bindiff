@@ -26,7 +26,13 @@
 #include "gtest/gtest.h"
 #include "third_party/absl/status/status_matchers.h"
 #include "third_party/zynamics/bindiff/call_graph.h"
+#include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/instruction.h"
+#include "third_party/zynamics/bindiff/match/call_graph.h"
+#include "third_party/zynamics/bindiff/match/context.h"
+#include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_address_sequence.h"
+#include "third_party/zynamics/bindiff/match/function_code_similarity.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
@@ -342,6 +348,16 @@ class LoadedBinary {
     return *call_graph_.GetFlowGraph(call_graph_.GetVertex(address));
   }
 
+  CallGraph& call_graph() { return call_graph_; }
+
+  FlowGraphs flow_graphs() {
+    FlowGraphs result;
+    for (const auto& flow_graph : flow_graphs_) {
+      result.insert(flow_graph.get());
+    }
+    return result;
+  }
+
  private:
   Instruction::Cache cache_;
   CallGraph call_graph_;
@@ -445,6 +461,109 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
                       {0x5000, {kAddX0, kAddX0, kRet}},
                       {0x9000, {kRet}}});
   EXPECT_NE(other.at(0x1000).GetHashWithInlinedCallees(), expected);
+}
+
+TEST(CodeSimilarityTest, CountsSharedWords) {
+  EXPECT_EQ(GetWordSimilarity({1, 2, 3, 4}, {1, 2, 3, 4}), 1.0);
+  EXPECT_EQ(GetWordSimilarity({1, 2, 3, 4}, {5, 6, 7, 8}), 0.0);
+  EXPECT_EQ(GetWordSimilarity({1, 2, 3, 4}, {1, 2, 5, 6}), 0.5);
+  // A word counts as often as both have it.
+  EXPECT_EQ(GetWordSimilarity({1, 1, 1, 2}, {1, 3, 4, 5}), 0.25);
+  EXPECT_EQ(GetWordSimilarity({}, {}), 0.0);
+}
+
+// Functions that the other steps cannot tell apart are matched by the code
+// they share, and not by where they are.
+class CodeSimilarityStepTest : public ::testing::Test {
+ protected:
+  static constexpr uint32_t kA = 0x91000400;  // ADD X0, X0, #1
+  static constexpr uint32_t kB = 0x91000800;  // ADD X0, X0, #2
+  static constexpr uint32_t kC = 0x91000421;  // ADD X1, X1, #1
+  static constexpr uint32_t kD = 0xD1000400;  // SUB X0, X0, #1
+  static constexpr uint32_t kE = 0xAA0103E0;  // MOV X0, X1
+  static constexpr uint32_t kF = 0xAA1403E1;  // MOV X1, X20
+  static constexpr uint32_t kG = 0xF9400000;  // LDR X0, [X0]
+  static constexpr uint32_t kH = 0x91004260;  // ADD X0, X19, #0x10
+  static constexpr uint32_t kI = 0xD1000821;  // SUB X1, X1, #2
+  static constexpr uint32_t kJ = 0x91000C42;  // ADD X2, X2, #3
+  static constexpr uint32_t kX = 0xD1001063;  // SUB X3, X3, #4
+  static constexpr uint32_t kY = 0x91001484;  // ADD X4, X4, #5
+
+  template <typename StepT>
+  std::map<Address, Address> Match(LoadedBinary& primary,
+                                   LoadedBinary& secondary) {
+    FlowGraphs flow_graphs_1 = primary.flow_graphs();
+    FlowGraphs flow_graphs_2 = secondary.flow_graphs();
+    FixedPoints fixed_points;
+    MatchingContext context(primary.call_graph(), secondary.call_graph(),
+                            flow_graphs_1, flow_graphs_2, fixed_points);
+    StepT step;
+    MatchingSteps steps = {&step};
+    MatchingStepsFlowGraph basic_block_steps;
+    FlowGraphs group_1 = flow_graphs_1;
+    FlowGraphs group_2 = flow_graphs_2;
+    step.FindFixedPoints(nullptr, nullptr, group_1, group_2, context, steps,
+                         basic_block_steps);
+    std::map<Address, Address> matches;
+    for (const FixedPoint& fixed_point : fixed_points) {
+      matches[fixed_point.GetPrimary()->GetEntryPointAddress()] =
+          fixed_point.GetSecondary()->GetEntryPointAddress();
+    }
+    for (FlowGraph* flow_graph : flow_graphs_1) {
+      flow_graph->ResetMatches();
+    }
+    for (FlowGraph* flow_graph : flow_graphs_2) {
+      flow_graph->ResetMatches();
+    }
+    return matches;
+  }
+};
+
+TEST_F(CodeSimilarityStepTest, MatchesTheMostSimilarCode) {
+  // Each function has one instruction changed, and the two come in the other
+  // order. A third function has nothing like it on the other side.
+  LoadedBinary primary({{0x1000, {kA, kB, kC, kD, kE, kRet}},
+                        {0x2000, {kF, kG, kH, kI, kJ, kRet}},
+                        {0x3000, {kX, kX, kX, kX, kX, kRet}}});
+  LoadedBinary secondary({{0x5000, {kF, kG, kH, kI, kY, kRet}},
+                          {0x6000, {kA, kB, kC, kD, kX, kRet}},
+                          {0x7000, {kY, kY, kY, kY, kY, kRet}}});
+  EXPECT_THAT(
+      Match<MatchingStepCodeSimilarity>(primary, secondary),
+      ::testing::ElementsAre(::testing::Pair(0x1000, 0x6000),
+                             ::testing::Pair(0x2000, 0x5000)));
+}
+
+TEST_F(CodeSimilarityStepTest, LeavesWhatItCannotTellApart) {
+  // Two candidates that are equally close.
+  LoadedBinary primary({{0x1000, {kA, kB, kC, kD, kE, kRet}}});
+  LoadedBinary secondary({{0x5000, {kA, kB, kC, kD, kX, kRet}},
+                          {0x6000, {kA, kB, kC, kD, kY, kRet}}});
+  EXPECT_THAT(Match<MatchingStepCodeSimilarity>(primary, secondary),
+              ::testing::IsEmpty());
+}
+
+TEST_F(CodeSimilarityStepTest, PairsTheSameCodeInAddressOrder) {
+  LoadedBinary primary({{0x1000, {kA, kB, kC, kD, kE, kRet}},
+                        {0x2000, {kA, kB, kC, kD, kE, kRet}}});
+  LoadedBinary secondary({{0x5000, {kA, kB, kC, kD, kE, kRet}},
+                          {0x6000, {kA, kB, kC, kD, kE, kRet}}});
+  EXPECT_THAT(
+      Match<MatchingStepCodeSimilarity>(primary, secondary),
+      ::testing::ElementsAre(::testing::Pair(0x1000, 0x5000),
+                             ::testing::Pair(0x2000, 0x6000)));
+}
+
+// The steps that go by position do not match two functions that have next to
+// nothing in common.
+TEST_F(CodeSimilarityStepTest, PositionAloneIsNotEnough) {
+  LoadedBinary primary({{0x1000, {kA, kB, kC, kD, kE, kRet}}});
+  LoadedBinary unrelated({{0x5000, {kF, kG, kH, kI, kJ, kRet}}});
+  LoadedBinary related({{0x5000, {kA, kB, kC, kI, kJ, kRet}}});
+  EXPECT_THAT(Match<MatchingStepSequence>(primary, unrelated),
+              ::testing::IsEmpty());
+  EXPECT_THAT(Match<MatchingStepSequence>(primary, related),
+              ::testing::ElementsAre(::testing::Pair(0x1000, 0x5000)));
 }
 
 }  // namespace

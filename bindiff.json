@@ -76,6 +76,10 @@
    "confidence": 0.4
   },
   {
+   "name": "function: code similarity",
+   "confidence": 0.6
+  },
+  {
    "name": "function: address sequence",
    "confidence": 0.4
   },
