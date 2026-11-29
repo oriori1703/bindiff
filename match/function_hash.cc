@@ -34,12 +34,6 @@ bool IsHashCandidate(const FlowGraph* graph) {
 
 }  // namespace
 
-uint64_t CombineHashWithRealName(const FlowGraph& flow_graph, uint64_t hash) {
-  return flow_graph.HasRealName()
-             ? CombineStableHash(hash, GetStableHash(flow_graph.GetGoodName()))
-             : hash;
-}
-
 bool MatchingStepHash::FindFixedPoints(
     const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
     FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
@@ -52,7 +46,7 @@ bool MatchingStepHash::FindFixedPoints(
       primary_parent, secondary_parent, flow_graphs_1, flow_graphs_2, context,
       matching_steps, default_steps, &IsHashCandidate,
       [](const FlowGraph& graph) {
-        return CombineHashWithRealName(graph, graph.GetHash());
+        return graph.GetHash();
       },
       [](const FlowGraph& graph) { return graph.GetHashWithMatchedCallees(); });
 }
@@ -66,7 +60,7 @@ bool MatchingStepHashWithCallees::FindFixedPoints(
       primary_parent, secondary_parent, flow_graphs_1, flow_graphs_2, context,
       matching_steps, default_steps, &IsHashCandidate,
       [](const FlowGraph& graph) {
-        return CombineHashWithRealName(graph, graph.GetHashWithCallees());
+        return graph.GetHashWithCallees();
       },
       [](const FlowGraph&) { return uint64_t{0}; });
 }
@@ -83,8 +77,7 @@ bool MatchingStepHashWithInlinedCallees::FindFixedPoints(
         return IsHashCandidate(graph) && graph->HasPositionIndependentHash();
       },
       [](const FlowGraph& graph) {
-        return CombineHashWithRealName(graph,
-                                       graph.GetHashWithInlinedCallees());
+        return graph.GetHashWithInlinedCallees();
       },
       [](const FlowGraph& graph) { return graph.GetHashWithMatchedCallees(); });
 }

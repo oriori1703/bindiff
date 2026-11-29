@@ -164,22 +164,34 @@ TEST_F(FunctionHashTest, PairsIndistinguishableCopiesInAddressOrder) {
               ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
 }
 
-// Functions with the same code and different real names are left to the name
-// step.
-TEST_F(FunctionHashTest, DoesNotPairDifferentRealNames) {
+// A function is not matched to a function with another real name while its
+// own name is still to be had on the other side. A function whose name is
+// gone from the other side was renamed, or the name is only known on one
+// side, and its code decides.
+TEST_F(FunctionHashTest, RealNamesComeBeforeCode) {
   auto primary = DiffBinaryBuilder()
                      .AddFunctions({MakeFunction(0x1000, "a", 7).SetRealName(),
-                                    MakeFunction(0x2000, "b", 7).SetRealName()})
+                                    MakeFunction(0x2000, "b", 7).SetRealName(),
+                                    MakeFunction(0x3000, "d", 8).SetRealName(),
+                                    MakeFunction(0x4000, "e", 9).SetRealName()})
                      .Build(cache_);
   auto secondary =
       DiffBinaryBuilder()
           .AddFunctions({MakeFunction(0x5000, "b", 7).SetRealName(),
-                         MakeFunction(0x6000, "c", 7).SetRealName()})
+                         MakeFunction(0x6000, "renamed", 7).SetRealName(),
+                         // The name is still there, with other code.
+                         MakeFunction(0x7000, "other", 8).SetRealName(),
+                         MakeFunction(0x8000, "d", 10).SetRealName(),
+                         // No name on this side.
+                         MakeFunction(0x9000, "sub_9000", 9)})
           .Build(cache_);
-  EXPECT_THAT(Match<MatchingStepHashWithCallees>(*primary, *secondary),
-              ElementsAre(Pair(0x2000, 0x5000)));
-  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
-              ElementsAre(Pair(0x2000, 0x5000)));
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_THAT(i == 0 ? Match<MatchingStepHash>(*primary, *secondary)
+                       : Match<MatchingStepHashWithCallees>(*primary,
+                                                            *secondary),
+                ElementsAre(Pair(0x1000, 0x6000), Pair(0x2000, 0x5000),
+                            Pair(0x4000, 0x9000)));
+  }
 }
 
 // Copies of the same code that call functions with different code are not

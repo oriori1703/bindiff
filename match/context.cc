@@ -23,7 +23,7 @@
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
-#include "third_party/zynamics/bindiff/match/function_hash.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 #include "third_party/zynamics/bindiff/statistics.h"
 
 namespace security::bindiff {
@@ -71,27 +71,38 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
     // already a fixed point
     return std::make_pair(fixed_points_.end(), false);
   }
-  if (!same_code_counted_) {
-    CountSameCode();
+  if (!unmatched_counted_) {
+    CountUnmatched();
   }
+  const auto available = [](const Counts& counts, uint64_t key) {
+    const auto found = counts.find(key);
+    return found != counts.end() && found->second > 0;
+  };
+  uint64_t primary_name = 0;
+  uint64_t secondary_name = 0;
+  const bool has_primary_name = NameKey(*primary, &primary_name);
+  const bool has_secondary_name = NameKey(*secondary, &secondary_name);
+  const bool same_name =
+      has_primary_name && has_secondary_name && primary_name == secondary_name;
   uint64_t primary_key = 0;
   uint64_t secondary_key = 0;
   const bool has_primary_key = SameCodeKey(*primary, &primary_key);
   const bool has_secondary_key = SameCodeKey(*secondary, &secondary_key);
-  if (step_name != MatchingStep::kFunctionManualName &&
-      !(has_primary_key && has_secondary_key &&
-        primary_key == secondary_key)) {
-    if (has_primary_key) {
-      if (const auto found = unmatched_same_code_secondary_.find(primary_key);
-          found != unmatched_same_code_secondary_.end() && found->second > 0) {
-        return std::make_pair(fixed_points_.end(), false);
-      }
+  const bool same_code =
+      has_primary_key && has_secondary_key && primary_key == secondary_key;
+  if (step_name != MatchingStep::kFunctionManualName && !same_name) {
+    if ((has_primary_name &&
+         available(unmatched_name_secondary_, primary_name)) ||
+        (has_secondary_name &&
+         available(unmatched_name_primary_, secondary_name))) {
+      return std::make_pair(fixed_points_.end(), false);
     }
-    if (has_secondary_key) {
-      if (const auto found = unmatched_same_code_primary_.find(secondary_key);
-          found != unmatched_same_code_primary_.end() && found->second > 0) {
-        return std::make_pair(fixed_points_.end(), false);
-      }
+    if (!same_code &&
+        ((has_primary_key &&
+          available(unmatched_same_code_secondary_, primary_key)) ||
+         (has_secondary_key &&
+          available(unmatched_same_code_primary_, secondary_key)))) {
+      return std::make_pair(fixed_points_.end(), false);
     }
   }
   auto insert_position =
@@ -114,29 +125,58 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
   if (has_secondary_key) {
     --unmatched_same_code_secondary_[secondary_key];
   }
+  if (has_primary_name) {
+    --unmatched_name_primary_[primary_name];
+  }
+  if (has_secondary_name) {
+    --unmatched_name_secondary_[secondary_name];
+  }
   return insert_position;
 }
 
 bool MatchingContext::SameCodeKey(const FlowGraph& flow_graph, uint64_t* key) {
+  // Leave out what the hash steps leave out, or a function could wait forever
+  // for one that is never matched by its code.
   if (!flow_graph.HasPositionIndependentHash() ||
-      flow_graph.GetBasicBlockCount() == 0) {
+      flow_graph.GetBasicBlockCount() == 0 ||
+      (flow_graph.IsTrivial() && flow_graph.IsLibrary())) {
     return false;
   }
-  *key = CombineHashWithRealName(flow_graph, flow_graph.GetHash());
+  *key = flow_graph.GetHash();
   return true;
 }
 
-void MatchingContext::CountSameCode() {
-  same_code_counted_ = true;
+bool MatchingContext::NameKey(const FlowGraph& flow_graph, uint64_t* key) {
+  if (!flow_graph.HasRealName()) {
+    return false;
+  }
+  *key = GetStableHash(flow_graph.GetGoodName());
+  return true;
+}
+
+void MatchingContext::CountUnmatched() {
+  unmatched_counted_ = true;
   uint64_t key = 0;
   for (const FlowGraph* flow_graph : primary_flow_graphs_) {
-    if (!flow_graph->GetFixedPoint() && SameCodeKey(*flow_graph, &key)) {
+    if (flow_graph->GetFixedPoint()) {
+      continue;
+    }
+    if (SameCodeKey(*flow_graph, &key)) {
       ++unmatched_same_code_primary_[key];
+    }
+    if (NameKey(*flow_graph, &key)) {
+      ++unmatched_name_primary_[key];
     }
   }
   for (const FlowGraph* flow_graph : secondary_flow_graphs_) {
-    if (!flow_graph->GetFixedPoint() && SameCodeKey(*flow_graph, &key)) {
+    if (flow_graph->GetFixedPoint()) {
+      continue;
+    }
+    if (SameCodeKey(*flow_graph, &key)) {
       ++unmatched_same_code_secondary_[key];
+    }
+    if (NameKey(*flow_graph, &key)) {
+      ++unmatched_name_secondary_[key];
     }
   }
 }

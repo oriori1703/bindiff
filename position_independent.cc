@@ -167,7 +167,8 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     if ((word & 0x00C00000) != 0 && !(word & 0x04000000)) {
       page_registers_ &= ~(uint32_t{1} << rd);
     }
-  } else if ((word & 0x1F000000) == 0x14000000 ||  // Other branches, RET
+  } else if ((word & 0x1F000000) == 0x14000000 ||  // Other direct branches
+             (word & 0xFE000000) == 0xD6000000 ||  // BR, RET and friends
              (word & 0xFF000000) == 0xD4000000) {  // Exceptions
     // These write no general purpose register.
   } else {

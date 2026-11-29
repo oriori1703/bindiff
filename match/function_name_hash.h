@@ -26,7 +26,9 @@ namespace security::bindiff {
 class MatchingStepName : public MatchingStep {
  public:
   MatchingStepName()
-      : MatchingStep("function: name hash matching", "Function: Name Hash") {}
+      : MatchingStep("function: name hash matching", "Function: Name Hash") {
+    resolves_ties_ = true;
+  }
 
   bool FindFixedPoints(const FlowGraph* primary_parent,
                        const FlowGraph* secondary_parent,

@@ -42,7 +42,9 @@ bool MatchingStepName::FindFixedPoints(
         return !graph->GetFixedPoint() && graph->HasRealName();
       },
       [](const FlowGraph& graph) { return GetStableHash(graph.GetGoodName()); },
-      [](const FlowGraph& graph) { return GetStableHash(graph.GetName()); });
+      [](const FlowGraph& graph) { return GetStableHash(graph.GetName()); },
+      // Functions without a name go on to the steps after this one.
+      /*forward_non_candidates=*/true);
 }
 
 }  // namespace security::bindiff

@@ -71,11 +71,19 @@ class MatchingContext {
   // New fixed points discovered since the last matching step.
   FixedPointRefs new_fixed_points_;
 
+  // Whether steps pair functions they cannot tell apart, see
+  // FindFixedPointsInGroups().
+  bool pair_ties_ = true;
+
   // Adds a match. Returns false in the second element if either function is
-  // matched already, or if the two differ in their code while one of them
-  // still has an unmatched function with the same code on the other side. A
-  // function is not given away to different code as long as the same code is
-  // there to be had. Manual matches are exempt.
+  // matched already, and for a match that gives a function away while
+  // something better is still to be had on the other side:
+  // - the two differ in their real names, and an unmatched function with the
+  //   name of one of them exists on the other side, or else
+  // - the two differ in their code, and an unmatched function with the code of
+  //   one of them exists on the other side.
+  // Two functions with the same real name can always be matched, as can a
+  // match made by hand.
   std::pair<FixedPoints::iterator, bool> AddFixedPoint(
       FlowGraph* primary, FlowGraph* secondary, const std::string& step_name);
 
@@ -116,16 +124,19 @@ class MatchingContext {
   }
 
  private:
-  // The number of unmatched functions per code, see
-  // CombineHashWithRealName(), for the primary and the secondary side. Only
-  // functions with a position independent hash are counted.
-  using SameCodeCounts = absl::flat_hash_map<uint64_t, uint32_t>;
+  // The number of unmatched functions per code and per real name, for the
+  // primary and the secondary side. For the code, only functions with a
+  // position independent hash that the hash steps can match are counted.
+  using Counts = absl::flat_hash_map<uint64_t, uint32_t>;
   static bool SameCodeKey(const FlowGraph& flow_graph, uint64_t* key);
-  void CountSameCode();
+  static bool NameKey(const FlowGraph& flow_graph, uint64_t* key);
+  void CountUnmatched();
 
-  bool same_code_counted_ = false;
-  SameCodeCounts unmatched_same_code_primary_;
-  SameCodeCounts unmatched_same_code_secondary_;
+  bool unmatched_counted_ = false;
+  Counts unmatched_same_code_primary_;
+  Counts unmatched_same_code_secondary_;
+  Counts unmatched_name_primary_;
+  Counts unmatched_name_secondary_;
   using FixedPointByAddress = absl::flat_hash_map<Address, FixedPoint*>;
   using FeaturesDestructor = void (*)(void*);
 

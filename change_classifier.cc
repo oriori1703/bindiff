@@ -197,6 +197,18 @@ void ClassifyChanges(FixedPoint* fixed_point) {
   }
 
   // TODO(cblichmann): Check for changes in operands.
+
+  // The same bytes up to the addresses they refer to are the same code, and
+  // the pair is scored that way. What was found above then only says that the
+  // two flow graphs were cut into basic blocks differently, except for calls
+  // that go to functions that were not matched to each other.
+  if (primary.HasPositionIndependentHash() &&
+      secondary.HasPositionIndependentHash() &&
+      primary.GetBasicBlockCount() > 0 &&
+      primary.GetHash() == secondary.GetHash()) {
+    const bool calls_changed = fixed_point->HasFlag(CHANGE_CALLS);
+    fixed_point->SetFlags(calls_changed ? CHANGE_CALLS : CHANGE_NONE);
+  }
 }
 
 void ClassifyChanges(MatchingContext* context) {

@@ -237,98 +237,108 @@ void Diff(MatchingContext* absl_nonnull context,
     context->new_fixed_points_.clear();
     MatchingSteps matching_steps = matching_steps_for_current_level;
     MatchingStep* step = matching_steps.front();
-    step->FindFixedPoints(
-        nullptr /* primary_parent */, nullptr /* secondary_parent */,
-        context->primary_flow_graphs_, context->secondary_flow_graphs_,
-        *context, matching_steps, basic_block_steps);
-    matching_steps = matching_steps_for_current_level;
-
-    bool more_fixed_points_discovered = false;
-    do {
-      more_fixed_points_discovered = false;
-
-      // Performance: We iterate over _all_ fixed points discovered so far. The
-      // idea being that parents/children that previously lead to ambiguous
-      // matches may now be unique after some of their siblings have been
-      // matched. This is expensive and we may want to iterate new fixed points
-      // only instead?
-      // Propagate down to the children of the new fixed points.
-      for (const auto& fixed_point : context->fixed_points_) {
-        matching_steps = matching_steps_for_current_level;
-        FlowGraphs primary_children, secondary_children;
-        GetUnmatchedChildren(context->primary_call_graph_,
-                             fixed_point.GetPrimary()->GetCallGraphVertex(),
-                             &primary_children);
-        GetUnmatchedChildren(context->secondary_call_graph_,
-                             fixed_point.GetSecondary()->GetCallGraphVertex(),
-                             &secondary_children);
-        if (!primary_children.empty() && !secondary_children.empty()) {
-          more_fixed_points_discovered |= step->FindFixedPoints(
-              fixed_point.GetPrimary(), fixed_point.GetSecondary(),
-              primary_children, secondary_children, *context, matching_steps,
-              basic_block_steps);
-        }
-      }
-
-      // Propagate up to the parents of the new fixed points.
-      for (const auto& fixed_point : context->fixed_points_) {
-        matching_steps = matching_steps_for_current_level;
-        FlowGraphs primary_parents, secondary_parents;
-        GetUnmatchedParents(context->primary_call_graph_,
-                            fixed_point.GetPrimary()->GetCallGraphVertex(),
-                            &primary_parents);
-        GetUnmatchedParents(context->secondary_call_graph_,
-                            fixed_point.GetSecondary()->GetCallGraphVertex(),
-                            &secondary_parents);
-        if (!primary_parents.empty() && !secondary_parents.empty()) {
-          more_fixed_points_discovered |= step->FindFixedPoints(
-              fixed_point.GetPrimary(), fixed_point.GetSecondary(),
-              primary_parents, secondary_parents, *context, matching_steps,
-              basic_block_steps);
-        }
-      }
-    } while (more_fixed_points_discovered);
-
-    // After collecting initial fixed points for this step: iterate over all of
-    // them and find call reference fixed points.
-    //
-    // Also, a function that calls a matched function and has the same code as
-    // one that calls its counterpart is very likely that function's
-    // counterpart. The hash step can only use this for callees that were
-    // matched before it ran, so look at the callers of every new match again.
-    // Both produce new matches, which get the same treatment.
     absl::flat_hash_set<const FixedPoint*> processed;
-    for (;;) {
-      std::vector<FixedPoint*> pending;
-      for (FixedPoint* fixed_point : context->new_fixed_points_) {
-        if (processed.insert(fixed_point).second) {
-          pending.push_back(fixed_point);
+    // A step that pairs functions it cannot tell apart gets two rounds. In the
+    // first it leaves those alone, so that what follows from the matches it is
+    // sure of, by way of their callers and callees, can tell them apart.
+    for (const bool pair_ties :
+         step->resolves_ties() ? std::vector<bool>{false, true}
+                               : std::vector<bool>{true}) {
+      context->pair_ties_ = pair_ties;
+      matching_steps = matching_steps_for_current_level;
+      step->FindFixedPoints(
+          nullptr /* primary_parent */, nullptr /* secondary_parent */,
+          context->primary_flow_graphs_, context->secondary_flow_graphs_,
+          *context, matching_steps, basic_block_steps);
+      matching_steps = matching_steps_for_current_level;
+
+      bool more_fixed_points_discovered = false;
+      do {
+        more_fixed_points_discovered = false;
+
+        // Performance: We iterate over _all_ fixed points discovered so far.
+        // The idea being that parents/children that previously lead to
+        // ambiguous matches may now be unique after some of their siblings
+        // have been matched. This is expensive and we may want to iterate new
+        // fixed points only instead?
+        // Propagate down to the children of the new fixed points.
+        for (const auto& fixed_point : context->fixed_points_) {
+          matching_steps = matching_steps_for_current_level;
+          FlowGraphs primary_children, secondary_children;
+          GetUnmatchedChildren(context->primary_call_graph_,
+                               fixed_point.GetPrimary()->GetCallGraphVertex(),
+                               &primary_children);
+          GetUnmatchedChildren(context->secondary_call_graph_,
+                               fixed_point.GetSecondary()->GetCallGraphVertex(),
+                               &secondary_children);
+          if (!primary_children.empty() && !secondary_children.empty()) {
+            more_fixed_points_discovered |= step->FindFixedPoints(
+                fixed_point.GetPrimary(), fixed_point.GetSecondary(),
+                primary_children, secondary_children, *context, matching_steps,
+                basic_block_steps);
+          }
         }
-      }
-      if (pending.empty()) {
-        break;
-      }
-      for (FixedPoint* fixed_point : pending) {
-        FindCallReferenceFixedPoints(fixed_point, context, basic_block_steps);
-        if (same_code_step == nullptr) {
-          continue;
+
+        // Propagate up to the parents of the new fixed points.
+        for (const auto& fixed_point : context->fixed_points_) {
+          matching_steps = matching_steps_for_current_level;
+          FlowGraphs primary_parents, secondary_parents;
+          GetUnmatchedParents(context->primary_call_graph_,
+                              fixed_point.GetPrimary()->GetCallGraphVertex(),
+                              &primary_parents);
+          GetUnmatchedParents(context->secondary_call_graph_,
+                              fixed_point.GetSecondary()->GetCallGraphVertex(),
+                              &secondary_parents);
+          if (!primary_parents.empty() && !secondary_parents.empty()) {
+            more_fixed_points_discovered |= step->FindFixedPoints(
+                fixed_point.GetPrimary(), fixed_point.GetSecondary(),
+                primary_parents, secondary_parents, *context, matching_steps,
+                basic_block_steps);
+          }
         }
-        FlowGraphs primary_parents, secondary_parents;
-        GetUnmatchedParents(context->primary_call_graph_,
-                            fixed_point->GetPrimary()->GetCallGraphVertex(),
-                            &primary_parents);
-        GetUnmatchedParents(context->secondary_call_graph_,
-                            fixed_point->GetSecondary()->GetCallGraphVertex(),
-                            &secondary_parents);
-        if (!primary_parents.empty() && !secondary_parents.empty()) {
-          MatchingSteps steps = {same_code_step};
-          same_code_step->FindFixedPoints(
-              fixed_point->GetPrimary(), fixed_point->GetSecondary(),
-              primary_parents, secondary_parents, *context, steps,
-              basic_block_steps);
+      } while (more_fixed_points_discovered);
+
+      // After collecting initial fixed points for this step: iterate over all
+      // of them and find call reference fixed points.
+      //
+      // Also, a function that calls a matched function and has the same code as
+      // one that calls its counterpart is very likely that function's
+      // counterpart. The hash step can only use this for callees that were
+      // matched before it ran, so look at the callers of every new match again.
+      // Both produce new matches, which get the same treatment.
+      for (;;) {
+        std::vector<FixedPoint*> pending;
+        for (FixedPoint* fixed_point : context->new_fixed_points_) {
+          if (processed.insert(fixed_point).second) {
+            pending.push_back(fixed_point);
+          }
+        }
+        if (pending.empty()) {
+          break;
+        }
+        for (FixedPoint* fixed_point : pending) {
+          FindCallReferenceFixedPoints(fixed_point, context, basic_block_steps);
+          if (same_code_step == nullptr) {
+            continue;
+          }
+          FlowGraphs primary_parents, secondary_parents;
+          GetUnmatchedParents(context->primary_call_graph_,
+                              fixed_point->GetPrimary()->GetCallGraphVertex(),
+                              &primary_parents);
+          GetUnmatchedParents(context->secondary_call_graph_,
+                              fixed_point->GetSecondary()->GetCallGraphVertex(),
+                              &secondary_parents);
+          if (!primary_parents.empty() && !secondary_parents.empty()) {
+            MatchingSteps steps = {same_code_step};
+            same_code_step->FindFixedPoints(
+                fixed_point->GetPrimary(), fixed_point->GetSecondary(),
+                primary_parents, secondary_parents, *context, steps,
+                basic_block_steps);
+          }
         }
       }
     }
+    context->pair_ties_ = true;
   }
   ClassifyChanges(context);
 }

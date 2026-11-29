@@ -158,7 +158,8 @@ TEST(AddressDerivedNameTest, RecognizesDisassemblerMadeNames) {
   }
   for (const char* name :
        {"main", "sub_", "sub_routine", "j_memcpy", "def_", "subtract_401000",
-        "-[Foo sub_1000]", "sub_401000_x", "_objc_msgSend$version_2", ""}) {
+        "-[Foo sub_1000]", "sub_401000_x", "_objc_msgSend$version_2", "",
+        "sub_add", "loc_bad"}) {
     EXPECT_FALSE(IsAddressDerivedName(name)) << name;
   }
 }

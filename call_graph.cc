@@ -112,7 +112,10 @@ bool IsAddressDerivedName(absl::string_view name) {
     return false;
   }
   size_t hex_digits = 0;
-  while (hex_digits < name.size() && absl::ascii_isxdigit(name[hex_digits])) {
+  // As IDA writes them. Lower case would also take "sub_add" for one.
+  while (hex_digits < name.size() &&
+         (absl::ascii_isdigit(name[hex_digits]) ||
+          (name[hex_digits] >= 'A' && name[hex_digits] <= 'F'))) {
     ++hex_digits;
   }
   if (hex_digits == 0) {

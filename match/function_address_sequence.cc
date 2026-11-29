@@ -46,8 +46,7 @@ bool MatchingStepSequence::FindFixedPoints(
     for (FlowGraph* flow_graph : flow_graphs) {
       if (flow_graph->GetBasicBlockCount() && IsValidCandidate(flow_graph) &&
           flow_graph->HasPositionIndependentHash()) {
-        same_code[CombineHashWithRealName(*flow_graph, flow_graph->GetHash())]
-            .push_back(flow_graph);
+        same_code[flow_graph->GetHash()].push_back(flow_graph);
       }
     }
     return same_code;

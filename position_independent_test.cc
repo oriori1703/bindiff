@@ -190,6 +190,9 @@ TEST(PositionIndependentEncoderTest, AnyWriteEndsAPageRegister) {
                 Ne(Encode(0x1000, {Adrp(8, 1), write, AddImm(0, 8, 7)})))
         << std::hex << write;
   }
+  // A return of another function's code in between does not write X0.
+  EXPECT_THAT(Encode(0x1000, {Adrp(0, 1), kRet, Ldr(1, 0, 0x10)}),
+              Eq(Encode(0x1000, {Adrp(0, 1), kRet, Ldr(1, 0, 0x18)})));
   // A store through the page register leaves it a page.
   constexpr uint32_t kStrX9X8 = 0xF9000109;  // STR X9, [X8]
   EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), kStrX9X8, Ldr(0, 8, 0x10)}),

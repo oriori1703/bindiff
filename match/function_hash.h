@@ -19,12 +19,6 @@
 
 namespace security::bindiff {
 
-// Returns `hash` for a function that has no real name, and a value that also
-// covers the name for one that has. The steps below match on this, so that
-// two functions with different real names are not taken for each other
-// because they have the same code. Matching those is up to the name step.
-uint64_t CombineHashWithRealName(const FlowGraph& flow_graph, uint64_t hash);
-
 // Matches functions based on a hash of the function bytes, see
 // FlowGraph::GetHash(). Two functions matched by this algorithm are identical
 // on the byte level, up to the addresses they refer to where the hash is
@@ -32,7 +26,9 @@ uint64_t CombineHashWithRealName(const FlowGraph& flow_graph, uint64_t hash);
 class MatchingStepHash : public MatchingStep {
  public:
   MatchingStepHash()
-      : MatchingStep("function: hash matching", "Function: Hash") {}
+      : MatchingStep("function: hash matching", "Function: Hash") {
+    resolves_ties_ = true;
+  }
 
   bool FindFixedPoints(const FlowGraph* primary_parent,
                        const FlowGraph* secondary_parent,
@@ -48,7 +44,9 @@ class MatchingStepHashWithCallees : public MatchingStep {
  public:
   MatchingStepHashWithCallees()
       : MatchingStep("function: hash matching (with callees)",
-                     "Function: Hash with Callees") {}
+                     "Function: Hash with Callees") {
+    resolves_ties_ = true;
+  }
 
   bool FindFixedPoints(const FlowGraph* primary_parent,
                        const FlowGraph* secondary_parent,
@@ -64,7 +62,9 @@ class MatchingStepHashWithInlinedCallees : public MatchingStep {
  public:
   MatchingStepHashWithInlinedCallees()
       : MatchingStep("function: hash matching (callees inlined)",
-                     "Function: Hash with Callees Inlined") {}
+                     "Function: Hash with Callees Inlined") {
+    resolves_ties_ = true;
+  }
 
   bool FindFixedPoints(const FlowGraph* primary_parent,
                        const FlowGraph* secondary_parent,

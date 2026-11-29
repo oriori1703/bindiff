@@ -34,6 +34,7 @@
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
 #include "third_party/zynamics/bindiff/match/function_address_sequence.h"
 #include "third_party/zynamics/bindiff/match/function_call_graph_edges_mdindex.h"
@@ -203,14 +204,6 @@ Groups GroupBy(const FlowGraphs& flow_graphs,
   return groups;
 }
 
-void RemoveMatched(Group* group) {
-  group->erase(std::remove_if(group->begin(), group->end(),
-                              [](const FlowGraph* graph) {
-                                return graph->GetFixedPoint() != nullptr;
-                              }),
-               group->end());
-}
-
 bool AddMatch(FlowGraph* primary, FlowGraph* secondary,
               const MatchingStep& step, MatchingContext& context,
               const MatchingStepsFlowGraph& default_steps) {
@@ -225,6 +218,37 @@ bool AddMatch(FlowGraph* primary, FlowGraph* secondary,
   return true;
 }
 
+// Pairs the members of two groups that have the same `key`, in address order.
+bool PairByKey(const Group& primary, const Group& secondary,
+               const std::function<uint64_t(const FlowGraph&)>& key,
+               const MatchingStep& step, MatchingContext& context,
+               const MatchingStepsFlowGraph& default_steps) {
+  Groups by_key_1, by_key_2;
+  for (FlowGraph* graph : primary) {
+    if (!graph->GetFixedPoint()) {
+      by_key_1[key(*graph)].push_back(graph);
+    }
+  }
+  for (FlowGraph* graph : secondary) {
+    if (!graph->GetFixedPoint()) {
+      by_key_2[key(*graph)].push_back(graph);
+    }
+  }
+  bool discovered = false;
+  for (const auto& [value, group_1] : by_key_1) {
+    const auto found = by_key_2.find(value);
+    if (found == by_key_2.end()) {
+      continue;
+    }
+    const Group& group_2 = found->second;
+    for (size_t i = 0; i < group_1.size() && i < group_2.size(); ++i) {
+      discovered |=
+          AddMatch(group_1[i], group_2[i], step, context, default_steps);
+    }
+  }
+  return discovered;
+}
+
 }  // namespace
 
 bool FindFixedPointsInGroups(
@@ -234,7 +258,8 @@ bool FindFixedPointsInGroups(
     const MatchingStepsFlowGraph& default_steps,
     const std::function<bool(const FlowGraph*)>& is_candidate,
     const std::function<uint64_t(const FlowGraph&)>& feature,
-    const std::function<uint64_t(const FlowGraph&)>& refine) {
+    const std::function<uint64_t(const FlowGraph&)>& refine,
+    bool forward_non_candidates) {
   const MatchingStep& step = *matching_steps.front();
   matching_steps.pop_front();
 
@@ -261,28 +286,46 @@ bool FindFixedPointsInGroups(
           primary_parent, secondary_parent, drill_down_1, drill_down_2,
           context, matching_steps, default_steps);
       matching_steps.push_front(drill_down_step);
-      RemoveMatched(&primary);
-      RemoveMatched(&secondary);
     }
+    if (!context.pair_ties_) {
+      continue;
+    }
+    // Functions with the same real name first, so that a named function is
+    // not taken for an unnamed copy while its namesake goes without.
+    discovered |= PairByKey(
+        primary, secondary,
+        [&refine](const FlowGraph& graph) {
+          return CombineStableHash(
+              refine(graph), graph.HasRealName()
+                                 ? GetStableHash(graph.GetGoodName())
+                                 : 0);
+        },
+        step, context, default_steps);
+    discovered |=
+        PairByKey(primary, secondary, refine, step, context, default_steps);
+  }
 
-    Groups refined_1, refined_2;
-    for (FlowGraph* graph : primary) {
-      refined_1[refine(*graph)].push_back(graph);
-    }
-    for (FlowGraph* graph : secondary) {
-      refined_2[refine(*graph)].push_back(graph);
-    }
-    for (const auto& [refined_key, refined_primary] : refined_1) {
-      const auto refined_found = refined_2.find(refined_key);
-      if (refined_found == refined_2.end()) {
-        continue;
+  // Not for the whole binary: every function gets its turn with the next step
+  // anyway.
+  const bool handed_a_group = &flow_graphs_1 != &context.primary_flow_graphs_;
+  if (forward_non_candidates && handed_a_group && !matching_steps.empty()) {
+    FlowGraphs rest_1, rest_2;
+    for (FlowGraph* graph : flow_graphs_1) {
+      if (!graph->GetFixedPoint() && !is_candidate(graph)) {
+        rest_1.insert(graph);
       }
-      const Group& refined_secondary = refined_found->second;
-      for (size_t i = 0;
-           i < refined_primary.size() && i < refined_secondary.size(); ++i) {
-        discovered |= AddMatch(refined_primary[i], refined_secondary[i], step,
-                               context, default_steps);
+    }
+    for (FlowGraph* graph : flow_graphs_2) {
+      if (!graph->GetFixedPoint() && !is_candidate(graph)) {
+        rest_2.insert(graph);
       }
+    }
+    if (!rest_1.empty() && !rest_2.empty()) {
+      MatchingStep* next_step = matching_steps.front();
+      discovered |= next_step->FindFixedPoints(
+          primary_parent, secondary_parent, rest_1, rest_2, context,
+          matching_steps, default_steps);
+      matching_steps.push_front(next_step);
     }
   }
   return discovered;

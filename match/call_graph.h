@@ -78,11 +78,17 @@ class MatchingStep {
 
   bool strict_equivalence() const { return strict_equivalence_; }
 
+  // Whether the step pairs functions that it cannot tell apart, see
+  // FindFixedPointsInGroups(). It is then run twice, and does so only the
+  // second time, after the matches it was sure of have been followed up.
+  bool resolves_ties() const { return resolves_ties_; }
+
  protected:
   std::string name_;
   std::string display_name_;
   double confidence_ = 0.0;
   bool strict_equivalence_ = false;
+  bool resolves_ties_ = false;
 };
 
 struct EdgeFeature {
@@ -237,9 +243,15 @@ bool FindFixedPoints(const FlowGraph* primary_parent,
 // Functions that share a feature are first handed to the remaining steps,
 // which may tell them apart by where they sit in the call graph. What those
 // steps leave is split further by `refine`, and functions that still cannot be
-// told apart are paired in address order. This is for features that leave
+// told apart are paired in address order, unless the context says to leave
+// them, see MatchingContext::pair_ties_. This is for features that leave
 // little doubt, such as the same code or the same name, so that the worst
 // that happens is that one copy is taken for another.
+//
+// With `forward_non_candidates`, functions that are not candidates for this
+// step are handed to the next one when this step was itself handed a group. A
+// step that only applies to some functions, those with a name for example,
+// would otherwise end the search for all others.
 //
 // The plain FindFixedPoints() above only hands such functions on, and the edge
 // based steps drop every function that has no call graph edge they can use.
@@ -252,7 +264,8 @@ bool FindFixedPointsInGroups(
     const MatchingStepsFlowGraph& default_steps,
     const std::function<bool(const FlowGraph*)>& is_candidate,
     const std::function<uint64_t(const FlowGraph&)>& feature,
-    const std::function<uint64_t(const FlowGraph&)>& refine);
+    const std::function<uint64_t(const FlowGraph&)>& refine,
+    bool forward_non_candidates = false);
 
 bool FindFixedPointsEdge(const FlowGraph* primary_parent,
                          const FlowGraph* secondary_parent,

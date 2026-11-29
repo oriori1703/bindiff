@@ -327,6 +327,7 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
   add_executable(match_tests
     match/basic_block_instruction_count_test.cc
     match/call_graph_test.cc
+    match/diff_test.cc
     match/function_hash_test.cc
     match/function_name_hash_test.cc
   )
