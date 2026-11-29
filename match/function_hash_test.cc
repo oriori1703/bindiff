@@ -219,5 +219,48 @@ TEST_F(FunctionHashTest, CalleeHashCoversIndirectCallees) {
               ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
 }
 
+// The same code scores 1.0 even where its basic blocks could not be matched to
+// each other, here because one side has it in two basic blocks and no basic
+// block step is run.
+TEST_F(FunctionHashTest, SameCodeIsFullySimilar) {
+  auto primary =
+      DiffBinaryBuilder()
+          .AddFunctions({FunctionBuilder(0x1000, "a")
+                             .SetHash(7)
+                             .SetPositionIndependentHash()
+                             .AddBasicBlocks(
+                                 {BasicBlockBuilder("entry").AddInstructions(
+                                     {InstructionBuilder("mov eax, 1"),
+                                      InstructionBuilder("ret")})})})
+          .Build(cache_);
+  auto secondary =
+      DiffBinaryBuilder()
+          .AddFunctions(
+              {FunctionBuilder(0x5000, "a")
+                   .SetHash(7)
+                   .SetPositionIndependentHash()
+                   .AddBasicBlocks({BasicBlockBuilder("entry")
+                                        .AddInstructions(
+                                            {InstructionBuilder("mov eax, 1")})
+                                        .SetFlow("exit"),
+                                    BasicBlockBuilder("exit").AddInstructions(
+                                        {InstructionBuilder("ret")})})})
+          .Build(cache_);
+
+  FixedPoints fixed_points;
+  MatchingContext context(primary->call_graph, secondary->call_graph,
+                          primary->flow_graphs, secondary->flow_graphs,
+                          fixed_points);
+  MatchingStepHash step;
+  MatchingSteps steps = {&step};
+  MatchingStepsFlowGraph basic_block_steps;
+  ASSERT_TRUE(step.FindFixedPoints(nullptr, nullptr, primary->flow_graphs,
+                                   secondary->flow_graphs, context, steps,
+                                   basic_block_steps));
+  ASSERT_THAT(fixed_points, ::testing::SizeIs(1));
+  EXPECT_THAT(fixed_points.begin()->GetBasicBlockFixedPoints(), IsEmpty());
+  EXPECT_EQ(fixed_points.begin()->GetSimilarity(), 1.0);
+}
+
 }  // namespace
 }  // namespace security::bindiff

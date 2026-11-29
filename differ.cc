@@ -522,6 +522,16 @@ double GetSimilarityScore(const FlowGraph& flow_graph1,
     return 1.0;
   }
 
+  // The same instructions up to the addresses they refer to. If the basic
+  // blocks could not all be matched to each other, that says something about
+  // how the two flow graphs were cut into basic blocks, not about the code.
+  if (flow_graph1.HasPositionIndependentHash() &&
+      flow_graph2.HasPositionIndependentHash() &&
+      flow_graph1.GetBasicBlockCount() > 0 &&
+      flow_graph1.GetHash() == flow_graph2.GetHash()) {
+    return 1.0;
+  }
+
   double similarity = 0;
   similarity += 0.55 * edge_matches /
                 (std::max(1.0, 0.5 * (edges_primary + edges_secondary)));
