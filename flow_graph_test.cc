@@ -455,6 +455,34 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
               call_in_place.at(0x1000).GetHashWithInlinedCallees());
   }
 
+  // The fragment goes on to another function after it took the return address
+  // back, or is itself reached by a jump from a fragment.
+  LoadedBinary frame_then_jump(
+      {{0x1000, {BlTo(0x1000, 0x5000), kRet}},
+       {0x5000, {kPushFrame, kMovX29Sp, kLdrX0X0, kBlrX22, kPopFrame,
+                 BTo(0x5014, 0x9000)}},
+       {0x9000, {kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0,
+                 kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0,
+                 kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0,
+                 kAddX0, kAddX0, kAddX0, kAddX0, kRet}}});
+  LoadedBinary frame_then_jump_in_place(
+      {{0x1000, {kLdrX0X0, kBlrX22, BlTo(0x1008, 0x9000), kRet}},
+       {0x9000, {kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0,
+                 kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0,
+                 kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0, kAddX0,
+                 kAddX0, kAddX0, kAddX0, kAddX0, kRet}}});
+  EXPECT_EQ(frame_then_jump.at(0x1000).GetHashWithInlinedCallees(),
+            frame_then_jump_in_place.at(0x1000).GetHashWithInlinedCallees());
+  LoadedBinary frame_behind_jump(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000, {kMovX1X30 ^ 0x1E0000 ^ 0x140000, BTo(0x5004, 0x6000)}},
+       {0x6000, {kPushFrame, kMovX29Sp, kLdrX0X0, kBlrX22, kPopFrame, kRet}}});
+  LoadedBinary frame_behind_jump_in_place(
+      {{0x1000,
+        {kMovX1X30 ^ 0x1E0000 ^ 0x140000, kLdrX0X0, kBlrX22, kAddX0, kRet}}});
+  EXPECT_EQ(frame_behind_jump.at(0x1000).GetHashWithInlinedCallees(),
+            frame_behind_jump_in_place.at(0x1000).GetHashWithInlinedCallees());
+
   // A fragment that reaches into the stack does so 16 bytes further in than
   // the same instructions in place, for the return address it pushed.
   constexpr uint32_t kLdrX0Sp16 = 0xF9400BE0;  // LDR X0, [SP, #16]

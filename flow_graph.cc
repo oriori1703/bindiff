@@ -1390,6 +1390,38 @@ bool UndoStackOffset(std::string* bytes, size_t begin, size_t end) {
   return true;
 }
 
+// A function that makes a call keeps the return address of its own caller
+// around it, on the stack, in a frame record or by itself. Once its
+// instructions stand in another function, which has done so already, that is
+// of no use: takes it out of the instructions in `bytes` from `start`,
+// wherever in them the return address is taken back, and with it the 16 bytes
+// by which they reach further into the stack for it.
+void RemoveReturnAddressSave(std::string* bytes, size_t start) {
+  size_t save_size = 0;
+  uint32_t restore = 0;
+  if (WordAt(*bytes, start) == kPushFrame &&
+      WordAt(*bytes, start + 4) == kSetFramePointer) {
+    save_size = 8;
+    restore = kPopFrame;
+  } else if (WordAt(*bytes, start) == kPushLinkRegister) {
+    save_size = 4;
+    restore = kPopLinkRegister;
+  } else {
+    return;
+  }
+  for (size_t offset = start + save_size; offset + 4 <= bytes->size();
+       offset += 4) {
+    if (WordAt(*bytes, offset) != restore) {
+      continue;
+    }
+    if (UndoStackOffset(bytes, start + save_size, offset)) {
+      bytes->erase(offset, 4);
+      bytes->erase(start, save_size);
+    }
+    return;
+  }
+}
+
 }  // namespace
 
 bool FlowGraph::IsInlineCandidate() const {
@@ -1444,8 +1476,10 @@ void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
     }
     // In place of a call the callee without its return, in place of a branch
     // all of it.
+    const size_t callee_start = out->size();
     target->AppendInlined(depth + 1, /*as_callee=*/transfer.call, budget, out,
                           nullptr);
+    RemoveReturnAddressSave(out, callee_start);
   }
   append_own(raw_bytes_.size());
 
@@ -1462,23 +1496,6 @@ void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
   } else if (IsBranchRegister(last)) {
     // Likewise, BR into BLR.
     (*out)[out->size() - 2] |= static_cast<char>(0x20);
-  }
-  // Without its return the callee no longer needs to keep the return address
-  // of its own caller around the calls it makes.
-  // The 16 bytes it pushed for that are gone with it, so what it reaches
-  // through the stack pointer is 16 bytes closer.
-  const size_t size = out->size() - start;
-  if (size >= 12 && WordAt(*out, start) == kPushFrame &&
-      WordAt(*out, start + 4) == kSetFramePointer &&
-      LastWord(*out) == kPopFrame &&
-      UndoStackOffset(out, start + 8, out->size() - 4)) {
-    out->resize(out->size() - 4);
-    out->erase(start, 8);
-  } else if (size >= 8 && WordAt(*out, start) == kPushLinkRegister &&
-             LastWord(*out) == kPopLinkRegister &&
-             UndoStackOffset(out, start + 4, out->size() - 4)) {
-    out->resize(out->size() - 4);
-    out->erase(start, 4);
   }
 }
 
