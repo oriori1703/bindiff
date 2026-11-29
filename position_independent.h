@@ -31,8 +31,32 @@ namespace security::bindiff {
 // distance encoded in every later call.
 //
 // Only AArch64 is rewritten. Other architectures pass through unchanged.
+//
+// On AArch64 the linker also picks between several encodings of one address
+// computation by how far away the address ends up: ADRP and ADD become ADR
+// and NOP, an ADRP whose page is already in a register becomes a NOP, and an
+// ADRP and LDR become a NOP and a literal load. The rewritten bytes are the
+// same for all of them, and Encoded::kind says how to treat the instruction
+// when comparing mnemonics.
 class PositionIndependentEncoder {
  public:
+  enum class Kind {
+    kOther,
+    // Present in one encoding of an address computation and absent in
+    // another: an ADRP or a NOP. Leave it out of a comparison.
+    kElided,
+    // Yields an address: an ADR, or the ADD that completes an ADRP, alone or
+    // merged with it. All of these compare equal.
+    kAddress,
+  };
+
+  struct Encoded {
+    // The target, if the instruction branches directly to another address
+    // without being a call.
+    std::optional<Address> branch_target;
+    Kind kind = Kind::kOther;
+  };
+
   // `architecture_name` is the architecture from the BinExport meta
   // information, such as "ARM-64".
   explicit PositionIndependentEncoder(absl::string_view architecture_name);
@@ -44,15 +68,12 @@ class PositionIndependentEncoder {
   void Reset() { page_registers_ = 0; }
 
   // Appends the instruction at `address` to `out`. Instructions of a function
-  // have to be passed in address order. If the instruction branches directly
-  // to another address without being a call, that address is returned.
-  std::optional<Address> Append(Address address, absl::string_view raw_bytes,
-                                std::string* out);
+  // have to be passed in address order.
+  Encoded Append(Address address, absl::string_view raw_bytes,
+                 std::string* out);
 
  private:
-  std::optional<Address> AppendWord(Address address,
-                                    absl::string_view raw_bytes,
-                                    std::string* out);
+  Encoded AppendWord(Address address, uint32_t word, std::string* out);
 
   bool aarch64_;
   // Bit n is set while Xn holds the page address an ADRP computed.

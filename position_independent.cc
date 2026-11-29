@@ -30,6 +30,13 @@ namespace {
 constexpr uint32_t kCallerSavedRegisters = 0x4007FFFF;
 // The 12-bit immediate of an ADD or of a load/store with an unsigned offset.
 constexpr uint32_t kImm12 = 0x003FFC00;
+constexpr uint32_t kNop = 0xD503201F;
+// Stands in for the base register of a load or store that goes through a page
+// register, and of the literal load the linker may turn it into.
+constexpr uint32_t kNoBase = 31 << 5;
+// What an ADR, and an ADD that completes an ADRP, are both written as:
+// ADD Xd, SP, #0.
+constexpr uint32_t kAddressOf = 0x91000000 | kNoBase;
 
 bool IsAArch64(absl::string_view architecture_name) {
   const std::string name = absl::AsciiStrToLower(architecture_name);
@@ -48,67 +55,85 @@ PositionIndependentEncoder::PositionIndependentEncoder(
     absl::string_view architecture_name)
     : aarch64_(IsAArch64(architecture_name)) {}
 
-std::optional<Address> PositionIndependentEncoder::Append(
+PositionIndependentEncoder::Encoded PositionIndependentEncoder::Append(
     Address address, absl::string_view raw_bytes, std::string* out) {
   if (!aarch64_ || raw_bytes.empty() || raw_bytes.size() % 4 != 0) {
     out->append(raw_bytes);
-    return std::nullopt;
+    return {};
   }
   // A disassembler may present several machine instructions as one, such as
   // an ADRP and the ADD that completes it.
-  std::optional<Address> branch_target;
+  Encoded result;
+  bool all_elided = true;
   for (; !raw_bytes.empty(); raw_bytes.remove_prefix(4), address += 4) {
-    branch_target = AppendWord(address, raw_bytes.substr(0, 4), out);
+    const auto* bytes = reinterpret_cast<const uint8_t*>(raw_bytes.data());
+    const uint32_t word = bytes[0] | bytes[1] << 8 | bytes[2] << 16 |
+                          static_cast<uint32_t>(bytes[3]) << 24;
+    const Encoded encoded = AppendWord(address, word, out);
+    result.branch_target = encoded.branch_target;
+    all_elided &= encoded.kind == Kind::kElided;
+    if (encoded.kind == Kind::kAddress) {
+      result.kind = Kind::kAddress;
+    }
   }
-  return branch_target;
+  if (all_elided) {
+    result.kind = Kind::kElided;
+  }
+  return result;
 }
 
-std::optional<Address> PositionIndependentEncoder::AppendWord(
-    Address address, absl::string_view raw_bytes, std::string* out) {
-  const auto* bytes = reinterpret_cast<const uint8_t*>(raw_bytes.data());
-  const uint32_t word = bytes[0] | bytes[1] << 8 | bytes[2] << 16 |
-                        static_cast<uint32_t>(bytes[3]) << 24;
+PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
+    Address address, uint32_t word, std::string* out) {
+  Encoded result;
   uint32_t masked = word;
-  std::optional<Address> branch_target;
   const uint32_t rd = word & 0x1F;
   const uint32_t rn = (word >> 5) & 0x1F;
   const bool rn_is_page = page_registers_ & (uint32_t{1} << rn);
 
-  if ((word & 0x7C000000) == 0x14000000) {  // B, BL
+  if (word == kNop) {
+    result.kind = Kind::kElided;
+  } else if ((word & 0x7C000000) == 0x14000000) {  // B, BL
     masked &= 0xFC000000;
     if (word & 0x80000000) {
       page_registers_ &= ~kCallerSavedRegisters;
     } else {
-      branch_target = address + 4 * SignExtend(word & 0x03FFFFFF, 26);
+      result.branch_target = address + 4 * SignExtend(word & 0x03FFFFFF, 26);
     }
   } else if ((word & 0xFF000010) == 0x54000000 ||  // B.cond
              (word & 0x7E000000) == 0x34000000) {  // CBZ, CBNZ
     masked &= 0xFF00001F;
-    branch_target = address + 4 * SignExtend((word >> 5) & 0x7FFFF, 19);
+    result.branch_target =
+        address + 4 * SignExtend((word >> 5) & 0x7FFFF, 19);
   } else if ((word & 0x7E000000) == 0x36000000) {  // TBZ, TBNZ
     masked &= 0xFFF8001F;
-    branch_target = address + 4 * SignExtend((word >> 5) & 0x3FFF, 14);
-  } else if ((word & 0x1F000000) == 0x10000000) {  // ADR, ADRP
-    masked &= 0x9F00001F;
-    if (word & 0x80000000) {
-      page_registers_ |= uint32_t{1} << rd;
-    } else {
-      page_registers_ &= ~(uint32_t{1} << rd);
-    }
+    result.branch_target = address + 4 * SignExtend((word >> 5) & 0x3FFF, 14);
+  } else if ((word & 0x9F000000) == 0x90000000) {  // ADRP
+    page_registers_ |= uint32_t{1} << rd;
+    result.kind = Kind::kElided;
+  } else if ((word & 0x9F000000) == 0x10000000) {  // ADR
+    page_registers_ &= ~(uint32_t{1} << rd);
+    masked = kAddressOf | rd;
+    result.kind = Kind::kAddress;
   } else if ((word & 0x3B000000) == 0x18000000) {  // LDR (literal)
-    masked &= 0xFF00001F;
-    if (!(word & 0x04000000)) {
+    // The same load through a page register, see below.
+    static constexpr uint32_t kUnsignedOffsetForm[2][4] = {
+        {0xB9400000, 0xF9400000, 0xB9800000, 0xF9800000},
+        {0xBD400000, 0xFD400000, 0x3DC00000, 0x3DC00000}};
+    const bool vector = word & 0x04000000;
+    masked = kUnsignedOffsetForm[vector][word >> 30] | kNoBase | rd;
+    if (!vector) {
       page_registers_ &= ~(uint32_t{1} << rd);
     }
   } else if ((word & 0x7F800000) == 0x11000000) {  // ADD (immediate)
     // The low half of an address whose page an ADRP loaded.
     if (rn_is_page) {
-      masked &= ~kImm12;
+      masked = kAddressOf | rd;
+      result.kind = Kind::kAddress;
     }
     page_registers_ &= ~(uint32_t{1} << rd);
   } else if ((word & 0x3B000000) == 0x39000000) {  // Load/store, unsigned imm
     if (rn_is_page) {
-      masked &= ~kImm12;
+      masked = (masked & ~kImm12) | kNoBase;
     }
     if ((word & 0x00400000) && !(word & 0x04000000)) {  // Integer load
       page_registers_ &= ~(uint32_t{1} << rd);
@@ -127,11 +152,13 @@ std::optional<Address> PositionIndependentEncoder::AppendWord(
     }
   }
 
-  out->push_back(static_cast<char>(masked));
-  out->push_back(static_cast<char>(masked >> 8));
-  out->push_back(static_cast<char>(masked >> 16));
-  out->push_back(static_cast<char>(masked >> 24));
-  return branch_target;
+  if (result.kind != Kind::kElided) {
+    out->push_back(static_cast<char>(masked));
+    out->push_back(static_cast<char>(masked >> 8));
+    out->push_back(static_cast<char>(masked >> 16));
+    out->push_back(static_cast<char>(masked >> 24));
+  }
+  return result;
 }
 
 uint64_t GetStableHash(absl::string_view data) {

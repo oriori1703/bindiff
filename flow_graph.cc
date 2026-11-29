@@ -237,6 +237,10 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   std::string function_bytes;
   PositionIndependentEncoder encoder(
       proto.meta_information().architecture_name());
+  // What every instruction that yields an address counts as, whichever
+  // encoding the linker chose for it.
+  static const uint32_t kAddressPrime = bindiff::GetPrime("ADRL");
+  static const uint32_t kElidedPrime = bindiff::GetPrime("NOP");
   flow_graph->position_independent_ = encoder.position_independent();
   std::vector<Address> direct_branches;
   std::vector<VertexInfo> temp_vertices(
@@ -288,17 +292,28 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
         last_instruction_index = instruction_index;
         const std::string& mnemonic(
             proto.mnemonic(proto_instruction.mnemonic_index()).name());
-        const uint32_t instruction_prime = bindiff::GetPrime(mnemonic);
-        vertex_info.prime_ += instruction_prime;
-        flow_graph->instructions_.emplace_back(&instruction_cache,
-                                               instruction_address, mnemonic,
-                                               instruction_prime);
-        if (const auto branch_target =
-                encoder.Append(instruction_address,
-                               proto_instruction.raw_bytes(),
-                               &basic_block_bytes);
-            branch_target) {
-          direct_branches.push_back(*branch_target);
+        const auto encoded =
+            encoder.Append(instruction_address, proto_instruction.raw_bytes(),
+                           &basic_block_bytes);
+        if (encoded.branch_target) {
+          direct_branches.push_back(*encoded.branch_target);
+        }
+        using Kind = PositionIndependentEncoder::Kind;
+        // An instruction that only exists in one of the linker's encodings of
+        // an address computation would make unchanged code look changed, so
+        // it is left out. The first instruction of a basic block stays, as it
+        // gives the basic block its address.
+        const bool first_of_basic_block =
+            flow_graph->instructions_.size() == vertex_info.instruction_start_;
+        if (encoded.kind != Kind::kElided || first_of_basic_block) {
+          const uint32_t instruction_prime =
+              encoded.kind == Kind::kAddress  ? kAddressPrime
+              : encoded.kind == Kind::kElided ? kElidedPrime
+                                              : bindiff::GetPrime(mnemonic);
+          vertex_info.prime_ += instruction_prime;
+          flow_graph->instructions_.emplace_back(&instruction_cache,
+                                                 instruction_address, mnemonic,
+                                                 instruction_prime);
         }
 
         if (proto_instruction.call_target_size() > 0 &&

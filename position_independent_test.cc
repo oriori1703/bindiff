@@ -54,15 +54,21 @@ uint32_t Ldr(int rt, int rn, uint32_t offset) {
 uint32_t Bl(int32_t words) { return 0x94000000 | (words & 0x03FFFFFF); }
 uint32_t B(int32_t words) { return 0x14000000 | (words & 0x03FFFFFF); }
 
+using Kind = PositionIndependentEncoder::Kind;
+
 std::string Encode(Address address, std::initializer_list<uint32_t> words,
                    std::vector<Address>* branches = nullptr,
+                   std::vector<Kind>* kinds = nullptr,
                    const char* architecture = "ARM-64") {
   PositionIndependentEncoder encoder(architecture);
   std::string out;
   for (const uint32_t word : words) {
-    const auto target = encoder.Append(address, Bytes(word), &out);
-    if (target && branches) {
-      branches->push_back(*target);
+    const auto encoded = encoder.Append(address, Bytes(word), &out);
+    if (encoded.branch_target && branches) {
+      branches->push_back(*encoded.branch_target);
+    }
+    if (kinds) {
+      kinds->push_back(encoded.kind);
     }
     address += 4;
   }
@@ -73,7 +79,9 @@ TEST(PositionIndependentEncoderTest, OtherArchitecturesPassThrough) {
   PositionIndependentEncoder encoder("x86-64");
   EXPECT_FALSE(encoder.position_independent());
   std::string out;
-  EXPECT_THAT(encoder.Append(0x1000, Bytes(Bl(4)), &out), Eq(std::nullopt));
+  const auto encoded = encoder.Append(0x1000, Bytes(Bl(4)), &out);
+  EXPECT_THAT(encoded.branch_target, Eq(std::nullopt));
+  EXPECT_THAT(encoded.kind, Eq(Kind::kOther));
   EXPECT_THAT(out, Eq(Bytes(Bl(4))));
 }
 
@@ -86,7 +94,8 @@ TEST(PositionIndependentEncoderTest, RecognizesAArch64Names) {
 TEST(PositionIndependentEncoderTest, CallsDoNotDependOnDistance) {
   EXPECT_THAT(Encode(0x1000, {Bl(4), kRet}),
               Eq(Encode(0x8000, {Bl(-200), kRet})));
-  EXPECT_THAT(Encode(0x1000, {Bl(4), kRet}), Ne(Encode(0x1000, {kNop, kRet})));
+  EXPECT_THAT(Encode(0x1000, {Bl(4), kRet}),
+              Ne(Encode(0x1000, {kRet, kRet})));
 }
 
 TEST(PositionIndependentEncoderTest, ReportsBranchesButNotCalls) {
@@ -100,27 +109,55 @@ TEST(PositionIndependentEncoderTest, AddressPairsDoNotDependOnTarget) {
               Eq(Encode(0x2000, {Adrp(8, 0x77), AddImm(8, 8, 0x8)})));
   EXPECT_THAT(Encode(0x1000, {Adrp(8, 0x123), Ldr(0, 8, 0x10)}),
               Eq(Encode(0x2000, {Adrp(8, 0x77), Ldr(0, 8, 0x7f8)})));
-  // The register matters.
+  // The register the address ends up in matters.
   EXPECT_THAT(Encode(0x1000, {Adrp(8, 0x123), AddImm(8, 8, 0x456)}),
               Ne(Encode(0x1000, {Adrp(9, 0x123), AddImm(9, 9, 0x456)})));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 0x123), Ldr(0, 8, 0x10)}),
+              Ne(Encode(0x1000, {Adrp(8, 0x123), Ldr(1, 8, 0x10)})));
 }
 
 // IDA shows an ADRP and its ADD as one eight byte ADRL.
 TEST(PositionIndependentEncoderTest, HandlesInstructionsOfSeveralWords) {
   PositionIndependentEncoder merged("ARM-64");
   std::string merged_out;
-  merged.Append(0x1000, Bytes(Adrp(8, 0x123)) + Bytes(AddImm(8, 8, 0x456)),
-                &merged_out);
+  const auto encoded = merged.Append(
+      0x1000, Bytes(Adrp(8, 0x123)) + Bytes(AddImm(8, 8, 0x456)), &merged_out);
+  EXPECT_THAT(encoded.kind, Eq(Kind::kAddress));
   EXPECT_THAT(merged_out,
               Eq(Encode(0x2000, {Adrp(8, 0x77), AddImm(8, 8, 0x8)})));
+}
+
+// The linker rewrites address computations when the target is close enough.
+TEST(PositionIndependentEncoderTest, LinkerEncodingsOfAnAddressAreEqual) {
+  constexpr uint32_t kAdrX8 = 0x10000008 | 0x1234 << 5;
+  std::vector<Kind> far_kinds, near_kinds;
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 0x123), AddImm(8, 8, 0x456), kRet},
+                     nullptr, &far_kinds),
+              Eq(Encode(0x1000, {kAdrX8, kNop, kRet}, nullptr, &near_kinds)));
+  EXPECT_THAT(far_kinds,
+              ElementsAre(Kind::kElided, Kind::kAddress, Kind::kOther));
+  EXPECT_THAT(near_kinds,
+              ElementsAre(Kind::kAddress, Kind::kElided, Kind::kOther));
+
+  // An ADRP whose page is already loaded.
+  EXPECT_THAT(
+      Encode(0x1000, {Adrp(19, 1), Ldr(0, 19, 0x10), Adrp(19, 1),
+                      Ldr(1, 19, 0x18)}),
+      Eq(Encode(0x1000, {Adrp(19, 1), Ldr(0, 19, 0x10), kNop,
+                         Ldr(1, 19, 0x18)})));
+
+  // ADRP and LDR turned into a literal load.
+  constexpr uint32_t kLdrLiteralX0 = 0x58000000 | 0x40 << 5;
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 0x123), Ldr(0, 8, 0x10), kRet}),
+              Eq(Encode(0x1000, {kNop, kLdrLiteralX0, kRet})));
 }
 
 TEST(PositionIndependentEncoderTest, PageRegisterIsTrackedAcrossInstructions) {
   // Two fields of the same page, with an unrelated instruction in between.
   EXPECT_THAT(
-      Encode(0x1000, {Adrp(19, 1), kNop, Ldr(0, 19, 0x10), Ldr(1, 19, 0x18)}),
+      Encode(0x1000, {Adrp(19, 1), kRet, Ldr(0, 19, 0x10), Ldr(1, 19, 0x18)}),
       Eq(Encode(0x1000,
-                {Adrp(19, 2), kNop, Ldr(0, 19, 0x20), Ldr(1, 19, 0x28)})));
+                {Adrp(19, 2), kRet, Ldr(0, 19, 0x20), Ldr(1, 19, 0x28)})));
 }
 
 TEST(PositionIndependentEncoderTest, OrdinaryOffsetsAreKept) {
