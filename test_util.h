@@ -218,6 +218,15 @@ class DiffBinaryBuilder {
   std::vector<FunctionBuilder> functions_;
 };
 
+// Adds a function matching step to the configuration for as long as this
+// lives. The test configuration leaves out name matching, and with it the
+// rule that a function goes to its namesake first.
+class ScopedConfiguredStep {
+ public:
+  explicit ScopedConfiguredStep(absl::string_view name);
+  ~ScopedConfiguredStep();
+};
+
 class BinDiffTest : public ::testing::Test {
  protected:
   // Sets up this test with BinDiff structures corresponding to two simple

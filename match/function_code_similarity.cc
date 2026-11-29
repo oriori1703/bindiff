@@ -156,6 +156,11 @@ bool MatchingStepCodeSimilarity::FindFixedPoints(
     if (found == same_code_2.end()) {
       continue;
     }
+    // Copies that nothing told apart, see MatchingContext::pair_ties_.
+    if (!context.pair_ties_ &&
+        (primary.size() > 1 || found->second.size() > 1)) {
+      continue;
+    }
     const auto& secondary = found->second;
     for (size_t i = 0; i < primary.size() && i < secondary.size(); ++i) {
       discovered |=

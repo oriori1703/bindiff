@@ -169,6 +169,7 @@ TEST_F(FunctionHashTest, PairsIndistinguishableCopiesInAddressOrder) {
 // gone from the other side was renamed, or the name is only known on one
 // side, and its code decides.
 TEST_F(FunctionHashTest, RealNamesComeBeforeCode) {
+  ScopedConfiguredStep name_step("function: name hash matching");
   auto primary = DiffBinaryBuilder()
                      .AddFunctions({MakeFunction(0x1000, "a", 7).SetRealName(),
                                     MakeFunction(0x2000, "b", 7).SetRealName(),
@@ -192,6 +193,20 @@ TEST_F(FunctionHashTest, RealNamesComeBeforeCode) {
                 ElementsAre(Pair(0x1000, 0x6000), Pair(0x2000, 0x5000),
                             Pair(0x4000, 0x9000)));
   }
+}
+
+// Where names are not matched on, they do not decide anything.
+TEST_F(FunctionHashTest, RealNamesDoNotDecideWithoutTheNameStep) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({MakeFunction(0x1000, "a", 7).SetRealName()})
+                     .Build(cache_);
+  auto secondary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeFunction(0x5000, "b", 7).SetRealName(),
+                         MakeFunction(0x6000, "a", 8).SetRealName()})
+          .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x5000)));
 }
 
 // Copies of the same code that call functions with different code are not

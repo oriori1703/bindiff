@@ -27,6 +27,8 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_hash.h"
+#include "third_party/zynamics/bindiff/match/function_name_hash.h"
 #include "third_party/zynamics/bindiff/test_util.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
@@ -99,6 +101,7 @@ TEST_F(DiffTest, CallersDecideBetweenCopiesBeforeAddressOrder) {
 // A match made through a call does not cross real names: `foo` goes to `foo`
 // although the only caller's counterpart calls `bar` in its place.
 TEST_F(DiffTest, CallReferencesDoNotCrossRealNames) {
+  ScopedConfiguredStep configured("function: name hash matching");
   auto primary = DiffBinaryBuilder()
                      .AddFunctions({
                          MakeFunction(0x1000, "w", 1, "foo"),
@@ -112,7 +115,19 @@ TEST_F(DiffTest, CallReferencesDoNotCrossRealNames) {
                            MakeFunction(0x7000, "foo", 11).SetRealName(),
                        })
                        .Build(cache_);
-  EXPECT_THAT(Diff(*primary, *secondary),
+  MatchingContext context(primary->call_graph, secondary->call_graph,
+                          primary->flow_graphs, secondary->flow_graphs,
+                          fixed_points_);
+  MatchingStepName name_step;
+  MatchingStepHash hash_step;
+  ::security::bindiff::Diff(&context, {&name_step, &hash_step},
+                            GetDefaultMatchingStepsBasicBlock());
+  std::map<Address, Address> matches;
+  for (const FixedPoint& fixed_point : fixed_points_) {
+    matches[fixed_point.GetPrimary()->GetEntryPointAddress()] =
+        fixed_point.GetSecondary()->GetEntryPointAddress();
+  }
+  EXPECT_THAT(matches,
               ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x7000)));
 }
 

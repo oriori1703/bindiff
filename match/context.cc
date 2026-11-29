@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "third_party/absl/log/check.h"
+#include "third_party/zynamics/bindiff/config.h"
 #include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
@@ -91,13 +92,14 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
   const bool same_code =
       has_primary_key && has_secondary_key && primary_key == secondary_key;
   if (step_name != MatchingStep::kFunctionManualName && !same_name) {
-    if ((has_primary_name &&
-         available(unmatched_name_secondary_, primary_name)) ||
-        (has_secondary_name &&
-         available(unmatched_name_primary_, secondary_name))) {
+    if (names_decide_ &&
+        ((has_primary_name &&
+          available(unmatched_name_secondary_, primary_name)) ||
+         (has_secondary_name &&
+          available(unmatched_name_primary_, secondary_name)))) {
       return std::make_pair(fixed_points_.end(), false);
     }
-    if (!same_code &&
+    if (code_decides_ && !same_code &&
         ((has_primary_key &&
           available(unmatched_same_code_secondary_, primary_key)) ||
          (has_secondary_key &&
@@ -156,6 +158,12 @@ bool MatchingContext::NameKey(const FlowGraph& flow_graph, uint64_t* key) {
 
 void MatchingContext::CountUnmatched() {
   unmatched_counted_ = true;
+  // Names and code only come first if there are steps that match by them.
+  // Someone who turned those off does not want them to decide.
+  for (const auto& step : config::Proto().function_matching()) {
+    names_decide_ |= step.name() == "function: name hash matching";
+    code_decides_ |= step.name() == "function: hash matching";
+  }
   uint64_t key = 0;
   for (const FlowGraph* flow_graph : primary_flow_graphs_) {
     if (flow_graph->GetFixedPoint()) {

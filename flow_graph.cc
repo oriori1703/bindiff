@@ -295,6 +295,147 @@ void MergeFallThroughBasicBlocks(size_t entry_vertex,
   edge_properties->resize(num_edges);
 }
 
+// The largest function, in bytes of instructions, that is put in the place of
+// a call to it, see FlowGraph::GetHashWithInlinedCallees(), and whose effect
+// on the page registers is followed through a call to it.
+constexpr size_t kMaxInlinedBytes = 4 * 24;
+
+uint32_t LastWordOf(const std::string& bytes) {
+  if (bytes.size() < 4) {
+    return 0;
+  }
+  const auto* word =
+      reinterpret_cast<const uint8_t*>(bytes.data() + bytes.size() - 4);
+  return word[0] | word[1] << 8 | word[2] << 16 |
+         static_cast<uint32_t>(word[3]) << 24;
+}
+
+// Returns what calls of the small functions of a binary do to the registers
+// that hold page addresses: of the functions that are a single run of at most
+// kMaxInlinedBytes of instructions ending in a return or a jump, the ones
+// that FlowGraph::AppendInlined() puts in the place of calls to them.
+PageRegisterEffects ComputePageRegisterEffects(const BinExport2& proto) {
+  PageRegisterEffects effects;
+  PositionIndependentEncoder encoder(
+      proto.meta_information().architecture_name());
+  if (!encoder.position_independent()) {
+    return effects;
+  }
+  struct SmallFunction {
+    Address address;
+    const BinExport2::FlowGraph* flow_graph;
+    // Ends in a jump and not in a return. `leaves_for` is where a direct
+    // jump goes, zero for one through a register.
+    bool leaves;
+    Address leaves_for;
+  };
+  std::vector<SmallFunction> functions;
+  const auto ranges = [&proto](int basic_block_index) -> const auto& {
+    return proto.basic_block(basic_block_index).instruction_index();
+  };
+  for (const auto& flow_graph : proto.flow_graph()) {
+    const int num_blocks = flow_graph.basic_block_index_size();
+    if (num_blocks == 0 || flow_graph.edge_size() != num_blocks - 1) {
+      continue;
+    }
+    // One run of instructions: every basic block only leads to the next.
+    bool one_run = true;
+    for (int i = 0; i < flow_graph.edge_size() && one_run; ++i) {
+      const auto& edge = flow_graph.edge(i);
+      one_run = edge.type() == BinExport2::FlowGraph::Edge::UNCONDITIONAL;
+    }
+    size_t size = 0;
+    Address next_address = 0;
+    std::string last_bytes;
+    Address address = 0;
+    for (int block = 0; block < num_blocks && one_run; ++block) {
+      for (const auto& range : ranges(flow_graph.basic_block_index(block))) {
+        const int end = range.has_end_index() ? range.end_index()
+                                              : range.begin_index() + 1;
+        for (int i = range.begin_index(); i < end && one_run; ++i) {
+          const auto& instruction = proto.instruction(i);
+          const Address instruction_address =
+              instruction.has_address() || size == 0
+                  ? GetInstructionAddress(proto, i)
+                  : next_address;
+          if (size == 0) {
+            address = instruction_address;
+          } else if (instruction_address != next_address) {
+            one_run = false;
+          }
+          size += instruction.raw_bytes().size();
+          next_address = instruction_address + instruction.raw_bytes().size();
+          last_bytes = instruction.raw_bytes();
+        }
+      }
+    }
+    if (!one_run || size == 0 || size > kMaxInlinedBytes || size % 4 != 0) {
+      continue;
+    }
+    const uint32_t last = LastWordOf(last_bytes);
+    const bool returns = last == 0xD65F03C0;
+    const bool leaves = (last & 0xFC000000) == 0x14000000 ||
+                        (last & 0xFFFFFC1F) == 0xD61F0000;
+    if (returns || leaves) {
+      Address leaves_for = 0;
+      if ((last & 0xFC000000) == 0x14000000) {
+        const int64_t offset =
+            static_cast<int64_t>((last & 0x03FFFFFF) ^ 0x02000000) - 0x02000000;
+        leaves_for = next_address - 4 + 4 * offset;
+      }
+      functions.push_back({address, &flow_graph, leaves, leaves_for});
+    }
+  }
+
+  // A small function may call another one. Go around a few times, each time
+  // with what the round before found, which gives the same result whatever
+  // order the functions come in.
+  std::string scratch;
+  for (int round = 0; round < 3; ++round) {
+    PageRegisterEffects next;
+    next.reserve(functions.size());
+    encoder.set_call_effects(round == 0 ? nullptr : &effects);
+    for (const SmallFunction& function : functions) {
+      PageRegisterEffect effect;
+      for (const uint32_t before : {uint32_t{0}, ~uint32_t{0}}) {
+        encoder.set_page_registers(before);
+        Address address = function.address;
+        for (const int block : function.flow_graph->basic_block_index()) {
+          for (const auto& range : ranges(block)) {
+            const int end = range.has_end_index() ? range.end_index()
+                                                  : range.begin_index() + 1;
+            for (int i = range.begin_index(); i < end; ++i) {
+              scratch.clear();
+              const auto& raw_bytes = proto.instruction(i).raw_bytes();
+              encoder.Append(address, raw_bytes, &scratch);
+              address += raw_bytes.size();
+            }
+          }
+        }
+        (before == 0 ? effect.loads : effect.keeps) = encoder.page_registers();
+      }
+      if (function.leaves) {
+        // What it jumps to does the rest: another small function, or code
+        // that keeps to the calling convention.
+        const auto rest = round == 0 || function.leaves_for == 0
+                              ? effects.end()
+                              : effects.find(function.leaves_for);
+        if (rest != effects.end()) {
+          const PageRegisterEffect& after = rest->second;
+          effect.loads = (effect.loads & after.keeps) | after.loads;
+          effect.keeps = (effect.keeps & after.keeps) | after.loads;
+        } else {
+          effect.loads &= ~kCallerSavedRegisters;
+          effect.keeps &= ~kCallerSavedRegisters;
+        }
+      }
+      next.emplace(function.address, effect);
+    }
+    effects = std::move(next);
+  }
+  return effects;
+}
+
 // Returns for every basic block of a flow graph, in the order of its
 // basic_block_index, which registers hold a page address whenever control
 // arrives there: those that do at the end of every basic block leading to it.
@@ -326,10 +467,16 @@ std::vector<uint32_t> PageRegistersOnEntry(
       for (const auto& range : proto_basic_block.instruction_index()) {
         const int end = range.has_end_index() ? range.end_index()
                                               : range.begin_index() + 1;
+        // The address matters for where a call goes.
+        Address address = GetInstructionAddress(proto, range.begin_index());
         for (int i = range.begin_index(); i < end; ++i) {
+          const auto& instruction = proto.instruction(i);
+          if (instruction.has_address()) {
+            address = instruction.address();
+          }
           scratch.clear();
-          encoder.Append(/*address=*/0, proto.instruction(i).raw_bytes(),
-                         &scratch);
+          encoder.Append(address, instruction.raw_bytes(), &scratch);
+          address += instruction.raw_bytes().size();
         }
       }
       (before == 0 ? loads : keeps)[block] = encoder.page_registers();
@@ -407,6 +554,15 @@ std::vector<uint32_t> PageRegistersOnEntry(
       }
     }
   }
+  // Nothing in the flow graph leads to an exception handler, for example.
+  // Take what holds where the basic block before it ends, which is as good a
+  // guess as any and the same for the same code.
+  for (int block = 1; block < num_blocks; ++block) {
+    if (!reachable[block]) {
+      on_entry[block] =
+          (on_entry[block - 1] & keeps[block - 1]) | loads[block - 1];
+    }
+  }
   return on_entry;
 }
 
@@ -442,6 +598,12 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
       proto.meta_information().architecture_name());
   // What every instruction that yields an address counts as, whichever
   // encoding the linker chose for it.
+  if (encoder.position_independent()) {
+    if (call_graph.page_register_effects() == nullptr) {
+      call_graph.set_page_register_effects(ComputePageRegisterEffects(proto));
+    }
+    encoder.set_call_effects(call_graph.page_register_effects());
+  }
   static const auto& kAddressMnemonic = *new std::string("ADRL");
   static const auto& kElidedMnemonic = *new std::string("NOP");
   static const uint32_t kElidedPrime = bindiff::GetPrime(kElidedMnemonic);
@@ -1024,10 +1186,8 @@ uint64_t FlowGraph::GetHash() const { return byte_hash_; }
 
 namespace {
 
-// The largest function, in bytes of instructions, that is put in the place of
-// a call to it, how far this goes down the callees of callees, and how many
-// bytes it may add to one function.
-constexpr size_t kMaxInlinedBytes = 4 * 24;
+// How far putting callees in the place of calls goes down the callees of
+// callees, and how many bytes it may add to one function.
 constexpr int kMaxInlineDepth = 8;
 constexpr size_t kMaxInlinedBytesPerFunction = 4 * 4096;
 
@@ -1070,6 +1230,166 @@ bool IsRestoreLinkRegister(uint32_t word, uint32_t save) {
   return word == (0xAA0003FE | (save & 0x1F) << 16);
 }
 
+// Whether the instructions from `offset` on write register `reg` before they
+// read it, as far as a look at a few of them tells. Which bits of an
+// instruction name a register depends on what kind it is.
+bool IsDeadFrom(const std::string& bytes, size_t offset, uint32_t reg) {
+  for (int i = 0; i < 16 && offset + 4 <= bytes.size(); ++i, offset += 4) {
+    const uint32_t word = WordAt(bytes, offset);
+    const bool rd = (word & 0x1F) == reg;
+    const bool rn = ((word >> 5) & 0x1F) == reg;
+    const bool rm = ((word >> 16) & 0x1F) == reg;
+    if ((word & 0x7C000000) == 0x14000000) {  // B, BL
+      // By the calling convention nothing is passed in a register that is
+      // free to hold a return address, so what comes next does not read it.
+      return true;
+    }
+    if ((word & 0xFE000000) == 0xD6000000) {  // BR, BLR, RET
+      return !rn;
+    }
+    if ((word & 0x7C000000) == 0x34000000) {  // CBZ, CBNZ, TBZ, TBNZ
+      if (rd) {
+        return false;
+      }
+    } else if ((word & 0x0A000000) == 0x08000000) {  // Loads and stores
+      const bool vector = word & 0x04000000;
+      const bool load = word & 0x00400000;
+      const bool pair = (word & 0x3A000000) == 0x28000000;
+      const bool register_offset = (word & 0x3B200C00) == 0x38200800;
+      const bool rt2 = pair && ((word >> 10) & 0x1F) == reg;
+      if (rn || (register_offset && rm) ||
+          (!load && !vector && (rd || rt2))) {
+        return false;
+      }
+      if (load && !vector && (rd || rt2)) {
+        return true;
+      }
+    } else if ((word & 0x0E000000) == 0x0A000000) {  // Register operands
+      if (rn || rm) {
+        return false;
+      }
+      if (rd) {
+        return true;
+      }
+    } else if ((word & 0x1F000000) == 0x10000000) {  // ADR, ADRP
+      if (rd) {
+        return true;
+      }
+    } else if ((word & 0x1F800000) == 0x12800000) {  // MOVN, MOVZ, MOVK
+      if (rd) {
+        return (word & 0x60000000) != 0x60000000;  // MOVK keeps the rest
+      }
+    } else if ((word & 0x1C000000) == 0x10000000) {  // Immediate operand
+      if (rn) {
+        return false;
+      }
+      if (rd) {
+        return true;
+      }
+    } else if ((word & 0x0E000000) == 0x0E000000) {  // Floating point, vector
+      if (rd || rn) {
+        return false;  // May move to or from a general purpose register
+      }
+    }
+  }
+  return true;
+}
+
+// Whether the callee that ends in a BR at the end of `bytes`, which start at
+// `start`, jumps to a function it was given or loaded. One that works the
+// address out, from a jump table, does not come back to its caller.
+bool IsTailCallThroughRegister(const std::string& bytes, size_t start) {
+  const uint32_t reg = (LastWord(bytes) >> 5) & 0x1F;
+  for (size_t offset = bytes.size() - 4; offset >= start + 4;) {
+    offset -= 4;
+    const uint32_t word = WordAt(bytes, offset);
+    if ((word & 0x1F) == reg && (word & 0x0A000000) != 0x08000000 &&
+        (word & 0x1C000000) != 0x14000000) {
+      return false;  // Written by something other than a load
+    }
+    if ((word & 0x1F) == reg && (word & 0x0A400000) == 0x08400000) {
+      return true;
+    }
+  }
+  return true;
+}
+
+// Takes 16 off the offsets of what the instructions in `bytes` from `begin`
+// to `end` reach through the stack pointer, which is what an outliner added
+// when it gave them a place on the stack for the return address. Returns
+// false, and leaves the bytes alone, if they use the stack pointer or the
+// frame pointer in a way this does not cover.
+bool UndoStackOffset(std::string* bytes, size_t begin, size_t end) {
+  std::vector<std::pair<size_t, uint32_t>> changes;
+  for (size_t offset = begin; offset + 4 <= end; offset += 4) {
+    const uint32_t word = WordAt(*bytes, offset);
+    const uint32_t rd = word & 0x1F;
+    const uint32_t rn = (word >> 5) & 0x1F;
+    const uint32_t rm = (word >> 16) & 0x1F;
+    // The frame pointer, in the instructions that have registers in these
+    // places: loads and stores, and data processing.
+    const bool load_or_store = (word & 0x0A000000) == 0x08000000;
+    const bool register_operands = (word & 0x0E000000) == 0x0A000000;
+    const bool immediate_operand = (word & 0x1C000000) == 0x10000000 &&
+                                   (word & 0x1F000000) != 0x10000000;
+    if (((load_or_store || register_operands || immediate_operand) &&
+         (rd == 29 || rn == 29)) ||
+        ((load_or_store || register_operands) && rm == 29)) {
+      return false;
+    }
+    if ((word & 0x3B000000) == 0x39000000) {  // Load/store, unsigned offset
+      if (rn != 31) {
+        continue;
+      }
+      const uint32_t scale =
+          word & 0x04000000 ? 0 : uint32_t{1} << (word >> 30);
+      const uint32_t imm = (word >> 10) & 0xFFF;
+      if (scale == 0 || 16 % scale != 0 || imm * scale < 16) {
+        return false;
+      }
+      changes.emplace_back(
+          offset, (word & ~uint32_t{0x003FFC00}) | (imm - 16 / scale) << 10);
+    } else if ((word & 0x3A000000) == 0x28000000) {  // Load/store pair
+      if (rn != 31) {
+        continue;
+      }
+      const uint32_t scale = word & 0x80000000 ? 8 : 4;
+      const int32_t imm = static_cast<int32_t>((word >> 15) & 0x7F);
+      const bool plain_offset = (word & 0x01800000) == 0x01000000;
+      if (!plain_offset || (word & 0x04000000) || imm >= 64 ||
+          imm * scale < 16) {
+        return false;
+      }
+      changes.emplace_back(
+          offset, (word & ~uint32_t{0x003F8000}) | (imm - 16 / scale) << 15);
+    } else if ((word & 0x0A000000) == 0x08000000) {  // Other loads and stores
+      if (rn == 31) {
+        return false;
+      }
+    } else if ((word & 0x1F000000) == 0x11000000) {  // ADD/SUB immediate
+      if (rd == 31 || (rn == 31 && (word & 0x7FC00000) != 0x11000000)) {
+        return false;
+      }
+      if (rn == 31) {
+        const uint32_t imm = (word >> 10) & 0xFFF;
+        if (imm < 16) {
+          return false;
+        }
+        changes.emplace_back(
+            offset, (word & ~uint32_t{0x003FFC00}) | (imm - 16) << 10);
+      }
+    } else if ((word & 0x1F200000) == 0x0B200000 && (rn == 31 || rd == 31)) {
+      return false;  // ADD/SUB with an extended register, of the stack pointer
+    }
+  }
+  for (const auto& [offset, word] : changes) {
+    for (int i = 0; i < 4; ++i) {
+      (*bytes)[offset + i] = static_cast<char>(word >> (8 * i));
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 bool FlowGraph::IsInlineCandidate() const {
@@ -1078,7 +1398,8 @@ bool FlowGraph::IsInlineCandidate() const {
     return false;
   }
   const uint32_t last = LastWord(raw_bytes_);
-  return last == kReturn || IsBranch(last) || IsBranchRegister(last);
+  return last == kReturn || IsBranch(last) ||
+         (IsBranchRegister(last) && IsTailCallThroughRegister(raw_bytes_, 0));
 }
 
 void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
@@ -1116,7 +1437,8 @@ void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
     // around the instructions that take the place of the call.
     if (transfer.call && out->size() >= start + 4 &&
         IsSaveLinkRegister(LastWord(*out)) &&
-        IsRestoreLinkRegister(WordAt(raw_bytes_, position), LastWord(*out))) {
+        IsRestoreLinkRegister(WordAt(raw_bytes_, position), LastWord(*out)) &&
+        IsDeadFrom(raw_bytes_, position + 4, LastWord(*out) & 0x1F)) {
       out->resize(out->size() - 4);
       position += 4;
     }
@@ -1143,20 +1465,20 @@ void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
   }
   // Without its return the callee no longer needs to keep the return address
   // of its own caller around the calls it makes.
-  const auto remove_word = [&](size_t offset) {
-    out->erase(offset, 4);
-  };
+  // The 16 bytes it pushed for that are gone with it, so what it reaches
+  // through the stack pointer is 16 bytes closer.
   const size_t size = out->size() - start;
   if (size >= 12 && WordAt(*out, start) == kPushFrame &&
       WordAt(*out, start + 4) == kSetFramePointer &&
-      LastWord(*out) == kPopFrame) {
+      LastWord(*out) == kPopFrame &&
+      UndoStackOffset(out, start + 8, out->size() - 4)) {
     out->resize(out->size() - 4);
-    remove_word(start + 4);
-    remove_word(start);
+    out->erase(start, 8);
   } else if (size >= 8 && WordAt(*out, start) == kPushLinkRegister &&
-             LastWord(*out) == kPopLinkRegister) {
+             LastWord(*out) == kPopLinkRegister &&
+             UndoStackOffset(out, start + 4, out->size() - 4)) {
     out->resize(out->size() - 4);
-    remove_word(start);
+    out->erase(start, 4);
   }
 }
 

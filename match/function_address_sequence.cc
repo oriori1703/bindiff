@@ -29,6 +29,11 @@ bool MatchingStepSequence::FindFixedPoints(
     FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
     MatchingContext& context, MatchingSteps& matching_steps,
     const MatchingStepsFlowGraph& default_steps) {
+  // Going by position is how functions that nothing tells apart are paired.
+  // While that is put off, see MatchingContext::pair_ties_, stay out of it.
+  if (!context.pair_ties_) {
+    return false;
+  }
   FlowGraphIntMap flow_graphs_map_1;
   FlowGraphIntMap flow_graphs_map_2;
   GetUnmatchedFlowGraphsByAddress(flow_graphs_1, flow_graphs_map_1);

@@ -133,6 +133,8 @@ class MatchingContext {
   void CountUnmatched();
 
   bool unmatched_counted_ = false;
+  bool names_decide_ = false;
+  bool code_decides_ = false;
   Counts unmatched_same_code_primary_;
   Counts unmatched_same_code_secondary_;
   Counts unmatched_name_primary_;

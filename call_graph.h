@@ -26,6 +26,7 @@
 #include "third_party/absl/strings/string_view.h"
 #include "third_party/zynamics/bindiff/comment.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
+#include "third_party/zynamics/bindiff/position_independent.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
@@ -215,6 +216,16 @@ class CallGraph {
 
   // Accesses comments. The call graph stores these globally even for operands
   // because we don't want to store them multiple times for shared basic blocks.
+  // What calls of the small functions of this binary do to the registers
+  // that hold page addresses, see FlowGraph::FromProto(). Null until set.
+  const PageRegisterEffects* page_register_effects() const {
+    return page_register_effects_.get();
+  }
+  void set_page_register_effects(PageRegisterEffects effects) {
+    page_register_effects_ =
+        std::make_unique<PageRegisterEffects>(std::move(effects));
+  }
+
   CommentsByOperatorId& comments() { return comments_; }
   const CommentsByOperatorId& comments() const { return comments_; }
 
@@ -239,6 +250,7 @@ class CallGraph {
   std::string exe_filename_;
   std::string exe_hash_;
   CommentsByOperatorId comments_;
+  std::unique_ptr<PageRegisterEffects> page_register_effects_;
   std::string filename_;
 };
 

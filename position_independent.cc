@@ -26,8 +26,6 @@
 namespace security::bindiff {
 namespace {
 
-// X0 to X18 and the link register do not survive a call.
-constexpr uint32_t kCallerSavedRegisters = 0x4007FFFF;
 // The 12-bit immediate of an ADD or of a load/store with an unsigned offset.
 constexpr uint32_t kImm12 = 0x003FFC00;
 constexpr uint32_t kNop = 0xD503201F;
@@ -100,7 +98,15 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     masked &= 0xFC000000;
     const Address target = address + 4 * SignExtend(word & 0x03FFFFFF, 26);
     if (word & 0x80000000) {
-      page_registers_ &= ~kCallerSavedRegisters;
+      const auto effect = call_effects_ != nullptr
+                              ? call_effects_->find(target)
+                              : PageRegisterEffects::const_iterator();
+      if (call_effects_ != nullptr && effect != call_effects_->end()) {
+        page_registers_ =
+            (page_registers_ & effect->second.keeps) | effect->second.loads;
+      } else {
+        page_registers_ &= ~kCallerSavedRegisters;
+      }
       result.call_target = target;
     } else {
       result.branch_target = target;

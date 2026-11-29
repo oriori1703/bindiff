@@ -19,10 +19,22 @@
 #include <optional>
 #include <string>
 
+#include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/strings/string_view.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
 namespace security::bindiff {
+
+// What a call of a small function does to the registers that hold a page
+// address: `keeps` are the registers it leaves alone, `loads` those it leaves
+// holding a page. Compiled code keeps to the calling convention, but an
+// outliner moves any run of instructions into a function, one that sets a
+// register its caller goes on to use for example.
+struct PageRegisterEffect {
+  uint32_t keeps = 0;
+  uint32_t loads = 0;
+};
+using PageRegisterEffects = absl::flat_hash_map<Address, PageRegisterEffect>;
 
 // Rewrites the bytes of a function's instructions so that they no longer
 // depend on where the function or the code and data it refers to were placed.
@@ -78,6 +90,13 @@ class PositionIndependentEncoder {
   uint32_t page_registers() const { return page_registers_; }
   void set_page_registers(uint32_t registers) { page_registers_ = registers; }
 
+  // What calls of the functions at the given addresses do to those registers.
+  // A call of any other function ends the registers that a function may
+  // change by the calling convention. `effects` has to outlive the encoder.
+  void set_call_effects(const PageRegisterEffects* effects) {
+    call_effects_ = effects;
+  }
+
   // Appends the instruction at `address` to `out`. Instructions of a function
   // have to be passed in address order.
   Encoded Append(Address address, absl::string_view raw_bytes,
@@ -89,7 +108,12 @@ class PositionIndependentEncoder {
   bool aarch64_;
   // Bit n is set while Xn holds the page address an ADRP computed.
   uint32_t page_registers_ = 0;
+  const PageRegisterEffects* call_effects_ = nullptr;
 };
+
+// X0 to X18 and the link register, which do not survive a call by the calling
+// convention.
+inline constexpr uint32_t kCallerSavedRegisters = 0x4007FFFF;
 
 // A 64-bit FNV-1a hash. Unlike absl::Hash the result is the same in every
 // process, which keeps the order of matching reproducible.

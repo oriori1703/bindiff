@@ -267,6 +267,16 @@ std::unique_ptr<DiffBinary> DiffBinaryBuilder::Build(
   return diff_binary;
 }
 
+ScopedConfiguredStep::ScopedConfiguredStep(absl::string_view name) {
+  auto* step = config::Proto().add_function_matching();
+  step->set_name(std::string(name));
+  step->set_confidence(1.0);
+}
+
+ScopedConfiguredStep::~ScopedConfiguredStep() {
+  config::Proto().mutable_function_matching()->RemoveLast();
+}
+
 void BinDiffTest::SetUpBasicFunctions() {
   primary_ =
       DiffBinaryBuilder()

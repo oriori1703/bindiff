@@ -66,6 +66,7 @@ void CallGraph::Reset() {
   exe_filename_ = "";
   exe_hash_ = "";
   comments_.clear();
+  page_register_effects_.reset();
   filename_ = "";
 }
 

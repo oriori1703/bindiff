@@ -455,12 +455,70 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
               call_in_place.at(0x1000).GetHashWithInlinedCallees());
   }
 
+  // A fragment that reaches into the stack does so 16 bytes further in than
+  // the same instructions in place, for the return address it pushed.
+  constexpr uint32_t kLdrX0Sp16 = 0xF9400BE0;  // LDR X0, [SP, #16]
+  constexpr uint32_t kLdrX0Sp32 = 0xF94013E0;  // LDR X0, [SP, #32]
+  LoadedBinary stack_in_place({{0x1000, {kLdrX0Sp16, kBlrX22, kAddX0, kRet}}});
+  LoadedBinary stack_in_fragment(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000, {kPushLr, kLdrX0Sp32, kBlrX22, kPopLr, kRet}}});
+  LoadedBinary stack_elsewhere(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000, {kPushLr, kLdrX0Sp16, kBlrX22, kPopLr, kRet}}});
+  EXPECT_EQ(stack_in_fragment.at(0x1000).GetHashWithInlinedCallees(),
+            stack_in_place.at(0x1000).GetHashWithInlinedCallees());
+  EXPECT_NE(stack_elsewhere.at(0x1000).GetHashWithInlinedCallees(),
+            stack_in_place.at(0x1000).GetHashWithInlinedCallees());
+
+  // The copy of the return address is used for something else afterwards: it
+  // is not there just for the call.
+  constexpr uint32_t kMovX0X1 = 0xAA0103E0;
+  LoadedBinary lr_copy_used(
+      {{0x1000,
+        {kMovX1X30, BlTo(0x1004, 0x5000), kMovX30X1, kMovX0X1, kAddX0, kRet}},
+       {0x5000, {kLdrX0X0, kBlrX22, kRet}}});
+  LoadedBinary lr_copy_gone(
+      {{0x1000, {kLdrX0X0, kBlrX22, kMovX0X1, kAddX0, kRet}}});
+  EXPECT_NE(lr_copy_used.at(0x1000).GetHashWithInlinedCallees(),
+            lr_copy_gone.at(0x1000).GetHashWithInlinedCallees());
+
+  // A fragment that works out where to jump does not come back.
+  constexpr uint32_t kAddX22Table = 0x8B170AD6;  // ADD X22, X22, X23, LSL #2
+  LoadedBinary dispatch({{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+                         {0x5000, {kAddX22Table, kBrX22}}});
+  LoadedBinary dispatch_in_place(
+      {{0x1000, {kAddX22Table, kBlrX22, kAddX0, kRet}}});
+  EXPECT_NE(dispatch.at(0x1000).GetHashWithInlinedCallees(),
+            dispatch_in_place.at(0x1000).GetHashWithInlinedCallees());
+
   // Other instructions in the fragment are other code.
   LoadedBinary other({{0x1000, {BlTo(0x1000, 0x5000), BlTo(0x1004, 0x9000),
                                 kRet}},
                       {0x5000, {kAddX0, kAddX0, kRet}},
                       {0x9000, {kRet}}});
   EXPECT_NE(other.at(0x1000).GetHashWithInlinedCallees(), expected);
+}
+
+// An outlined fragment can change a register that the calling convention
+// says a call leaves alone, and that its caller holds a page address in.
+TEST(FlowGraphFromProtoTest, SmallCalleesCanEndPageRegisters) {
+  constexpr uint32_t kAdrpX19 = 0x90000013;
+  constexpr uint32_t kMovX19X0 = 0xAA0003F3;       // MOV X19, X0
+  constexpr uint32_t kLdrX0X19 = 0xF9400A60;       // LDR X0, [X19, #0x10]
+  constexpr uint32_t kLdrX0X19Other = 0xF9400E60;  // LDR X0, [X19, #0x18]
+  constexpr uint32_t kMovX1X20 = 0xAA1403E1;
+  const auto build = [&](uint32_t load, uint32_t fragment) {
+    return LoadedBinary({{0x1000, {kAdrpX19, BlTo(0x1004, 0x5000), load,
+                                   kRet}},
+                         {0x5000, {fragment, kRet}}});
+  };
+  // The fragment overwrites X19: the offset is an offset into what X0 held.
+  EXPECT_NE(build(kLdrX0X19, kMovX19X0).at(0x1000).GetHash(),
+            build(kLdrX0X19Other, kMovX19X0).at(0x1000).GetHash());
+  // The fragment leaves X19 alone: still the page.
+  EXPECT_EQ(build(kLdrX0X19, kMovX1X20).at(0x1000).GetHash(),
+            build(kLdrX0X19Other, kMovX1X20).at(0x1000).GetHash());
 }
 
 TEST(CodeSimilarityTest, CountsSharedWords) {
