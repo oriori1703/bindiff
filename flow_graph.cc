@@ -327,8 +327,9 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
       proto.meta_information().architecture_name());
   // What every instruction that yields an address counts as, whichever
   // encoding the linker chose for it.
-  static const uint32_t kAddressPrime = bindiff::GetPrime("ADRL");
-  static const uint32_t kElidedPrime = bindiff::GetPrime("NOP");
+  static const auto& kAddressMnemonic = *new std::string("ADRL");
+  static const auto& kElidedMnemonic = *new std::string("NOP");
+  static const uint32_t kElidedPrime = bindiff::GetPrime(kElidedMnemonic);
   flow_graph->position_independent_ = encoder.position_independent();
   std::vector<Address> direct_branches;
   // Indices into the instructions of those that only exist in one of the
@@ -396,13 +397,16 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
         if (encoded.kind == Kind::kElided) {
           elided_instructions.push_back(flow_graph->instructions_.size());
         }
-        const uint32_t instruction_prime =
-            encoded.kind == Kind::kAddress  ? kAddressPrime
-            : encoded.kind == Kind::kElided ? kElidedPrime
-                                            : bindiff::GetPrime(mnemonic);
+        // The instruction cache maps a prime back to one mnemonic, so these
+        // go by the name their prime was made from.
+        const std::string& compared_as =
+            encoded.kind == Kind::kAddress  ? kAddressMnemonic
+            : encoded.kind == Kind::kElided ? kElidedMnemonic
+                                            : mnemonic;
+        const uint32_t instruction_prime = bindiff::GetPrime(compared_as);
         vertex_info.prime_ += instruction_prime;
         flow_graph->instructions_.emplace_back(&instruction_cache,
-                                               instruction_address, mnemonic,
+                                               instruction_address, compared_as,
                                                instruction_prime);
 
         if (proto_instruction.call_target_size() > 0 &&
@@ -475,10 +479,15 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
     edge_properties[i].flags_ = ProtoToFlowGraphEdgeType(proto_edge.type());
   }
 
-  MergeFallThroughBasicBlocks(
-      FindVertex(temp_addresses, flow_graph->entry_point_address_),
-      &temp_vertices, &temp_addresses, temp_end_addresses, &temp_bytes, &edges,
-      &edge_properties);
+  // Only where the hash steps can match a function that is a single basic
+  // block. Elsewhere such a function is left to weaker steps, and joining
+  // basic blocks would make more of them.
+  if (encoder.position_independent()) {
+    MergeFallThroughBasicBlocks(
+        FindVertex(temp_addresses, flow_graph->entry_point_address_),
+        &temp_vertices, &temp_addresses, temp_end_addresses, &temp_bytes,
+        &edges, &edge_properties);
+  }
   for (size_t i = 0; i < temp_vertices.size(); ++i) {
     temp_vertices[i].basic_block_hash_ = GetSdbmHash(temp_bytes[i]);
   }

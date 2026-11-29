@@ -31,11 +31,13 @@ constexpr uint32_t kCallerSavedRegisters = 0x4007FFFF;
 // The 12-bit immediate of an ADD or of a load/store with an unsigned offset.
 constexpr uint32_t kImm12 = 0x003FFC00;
 constexpr uint32_t kNop = 0xD503201F;
-// Stands in for the base register of a load or store that goes through a page
-// register, and of the literal load the linker may turn it into.
-constexpr uint32_t kNoBase = 31 << 5;
+constexpr uint32_t kBaseRegister = 31 << 5;
+// Stands in for the base register and offset of a load or store that goes
+// through a page register, and of the literal load the linker may turn it
+// into: SP with the largest offset, which compiled code does not use.
+constexpr uint32_t kNoBase = kBaseRegister | kImm12;
 // What an ADR, and an ADD that completes an ADRP, are both written as:
-// ADD Xd, SP, #0.
+// ADD Xd, SP, #0xFFF.
 constexpr uint32_t kAddressOf = 0x91000000 | kNoBase;
 
 bool IsAArch64(absl::string_view architecture_name) {
@@ -133,23 +135,42 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     page_registers_ &= ~(uint32_t{1} << rd);
   } else if ((word & 0x3B000000) == 0x39000000) {  // Load/store, unsigned imm
     if (rn_is_page) {
-      masked = (masked & ~kImm12) | kNoBase;
+      masked = (masked & ~(kImm12 | kBaseRegister)) | kNoBase;
     }
-    if ((word & 0x00400000) && !(word & 0x04000000)) {  // Integer load
+    // Everything but a store writes the register, the sign extending loads
+    // included. A prefetch has a hint in its place.
+    const bool store = (word & 0x00C00000) == 0;
+    const bool prefetch = (word & 0xFFC00000) == 0xF9800000;
+    if (!store && !prefetch && !(word & 0x04000000)) {
       page_registers_ &= ~(uint32_t{1} << rd);
     }
   } else if ((word & 0xFFFFFC1F) == 0xD63F0000 ||  // BLR
              (word & 0xFEFFF800) == 0xD63F0800) {  // BLRAA and friends
     page_registers_ &= ~kCallerSavedRegisters;
-  } else if ((word & 0x1C000000) == 0x10000000 ||  // Data processing, immediate
-             (word & 0x0E000000) == 0x0A000000) {  // Data processing, register
-    page_registers_ &= ~(uint32_t{1} << rd);
-  } else if ((word & 0x0A000000) == 0x08000000 &&  // Other loads and stores
-             !(word & 0x04000000) && (word & 0x00400000)) {
-    page_registers_ &= ~(uint32_t{1} << rd);
-    if ((word & 0x3A000000) == 0x28000000) {  // Load pair
+  } else if ((word & 0x3A000000) == 0x28000000) {  // Load/store pair
+    const bool load = word & 0x00400000;
+    if (load && !(word & 0x04000000)) {
+      page_registers_ &= ~(uint32_t{1} << rd);
       page_registers_ &= ~(uint32_t{1} << ((word >> 10) & 0x1F));
     }
+    if (word & 0x00800000) {  // Writes the base register back
+      page_registers_ &= ~(uint32_t{1} << rn);
+    }
+  } else if ((word & 0x3B200C00) == 0x38000400 ||  // Post-indexed
+             (word & 0x3B200C00) == 0x38000C00) {  // Pre-indexed
+    page_registers_ &= ~(uint32_t{1} << rn);
+    if ((word & 0x00C00000) != 0 && !(word & 0x04000000)) {
+      page_registers_ &= ~(uint32_t{1} << rd);
+    }
+  } else if ((word & 0x1F000000) == 0x14000000 ||  // Other branches, RET
+             (word & 0xFF000000) == 0xD4000000) {  // Exceptions
+    // These write no general purpose register.
+  } else {
+    // Anything else may write the register in its low five bits. Where it
+    // does not, a store for example, or a comparison whose low bits say
+    // something else, no longer taking that register for a page only means
+    // that an offset stays in the bytes that could have been removed.
+    page_registers_ &= ~(uint32_t{1} << rd);
   }
 
   if (result.kind != Kind::kElided) {

@@ -24,6 +24,7 @@
 #include <string>
 
 #include "third_party/absl/base/nullability.h"
+#include "third_party/absl/container/flat_hash_set.h"
 #include "third_party/absl/log/check.h"
 #include "third_party/absl/memory/memory.h"
 #include "third_party/absl/status/status.h"
@@ -37,6 +38,7 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 #include "third_party/zynamics/bindiff/match/context.h"
 #include "third_party/zynamics/bindiff/match/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/function_hash.h"
 #include "third_party/zynamics/bindiff/reader.h"
 #include "third_party/zynamics/bindiff/statistics.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
@@ -219,6 +221,13 @@ void ResetMatches(FlowGraphs* absl_nonnull flow_graphs) {
 void Diff(MatchingContext* absl_nonnull context,
           const MatchingSteps& call_graph_steps,
           const MatchingStepsFlowGraph& basic_block_steps) {
+  MatchingStep* same_code_step = nullptr;
+  for (MatchingStep* step : call_graph_steps) {
+    if (step->name() == MatchingStepHash().name()) {
+      same_code_step = step;
+    }
+  }
+
   // The outer loop controls the rigorousness for initial matching while the
   // inner loop tries to resolve ambiguities by drilling down the matchingSteps
   // lists.
@@ -282,8 +291,43 @@ void Diff(MatchingContext* absl_nonnull context,
 
     // After collecting initial fixed points for this step: iterate over all of
     // them and find call reference fixed points.
-    for (auto* fixed_point : context->new_fixed_points_) {
-      FindCallReferenceFixedPoints(fixed_point, context, basic_block_steps);
+    //
+    // Also, a function that calls a matched function and has the same code as
+    // one that calls its counterpart is very likely that function's
+    // counterpart. The hash step can only use this for callees that were
+    // matched before it ran, so look at the callers of every new match again.
+    // Both produce new matches, which get the same treatment.
+    absl::flat_hash_set<const FixedPoint*> processed;
+    for (;;) {
+      std::vector<FixedPoint*> pending;
+      for (FixedPoint* fixed_point : context->new_fixed_points_) {
+        if (processed.insert(fixed_point).second) {
+          pending.push_back(fixed_point);
+        }
+      }
+      if (pending.empty()) {
+        break;
+      }
+      for (FixedPoint* fixed_point : pending) {
+        FindCallReferenceFixedPoints(fixed_point, context, basic_block_steps);
+        if (same_code_step == nullptr) {
+          continue;
+        }
+        FlowGraphs primary_parents, secondary_parents;
+        GetUnmatchedParents(context->primary_call_graph_,
+                            fixed_point->GetPrimary()->GetCallGraphVertex(),
+                            &primary_parents);
+        GetUnmatchedParents(context->secondary_call_graph_,
+                            fixed_point->GetSecondary()->GetCallGraphVertex(),
+                            &secondary_parents);
+        if (!primary_parents.empty() && !secondary_parents.empty()) {
+          MatchingSteps steps = {same_code_step};
+          same_code_step->FindFixedPoints(
+              fixed_point->GetPrimary(), fixed_point->GetSecondary(),
+              primary_parents, secondary_parents, *context, steps,
+              basic_block_steps);
+        }
+      }
     }
   }
   ClassifyChanges(context);

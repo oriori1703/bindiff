@@ -176,6 +176,36 @@ TEST(PositionIndependentEncoderTest, OrdinaryOffsetsAreKept) {
               Eq(Encode(0x1000, {Adrp(19, 1), Bl(4), Ldr(0, 19, 0x18)})));
 }
 
+// A register stops being a page whenever it is written, whatever writes it.
+TEST(PositionIndependentEncoderTest, AnyWriteEndsAPageRegister) {
+  constexpr uint32_t kLdrswX8X8 = 0xB9800108;    // LDRSW X8, [X8]
+  constexpr uint32_t kMrsX8 = 0xD53BD048;        // MRS X8, TPIDR_EL0
+  constexpr uint32_t kLdrX8PostX8 = 0xF8408508;  // LDR X8, [X8], #8
+  constexpr uint32_t kLdpX8X9 = 0xA9402408;      // LDP X8, X9, [X0]
+  for (const uint32_t write : {kLdrswX8X8, kMrsX8, kLdrX8PostX8, kLdpX8X9}) {
+    EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), write, Ldr(0, 8, 0x10)}),
+                Ne(Encode(0x1000, {Adrp(8, 1), write, Ldr(0, 8, 0x18)})))
+        << std::hex << write;
+    EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), write, AddImm(0, 8, 5)}),
+                Ne(Encode(0x1000, {Adrp(8, 1), write, AddImm(0, 8, 7)})))
+        << std::hex << write;
+  }
+  // A store through the page register leaves it a page.
+  constexpr uint32_t kStrX9X8 = 0xF9000109;  // STR X9, [X8]
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), kStrX9X8, Ldr(0, 8, 0x10)}),
+              Eq(Encode(0x1000, {Adrp(8, 1), kStrX9X8, Ldr(0, 8, 0x18)})));
+}
+
+// What stands in for an address is not something code does to the stack.
+TEST(PositionIndependentEncoderTest, AddressesAreNotStackAccesses) {
+  constexpr uint32_t kLdrX0Sp = 0xF94003E0;  // LDR X0, [SP]
+  constexpr uint32_t kMovX0Sp = 0x910003E0;  // MOV X0, SP
+  constexpr uint32_t kAdrX0 = 0x10000000 | 0x1234 << 5;
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), Ldr(0, 8, 0x10)}),
+              Ne(Encode(0x1000, {kLdrX0Sp})));
+  EXPECT_THAT(Encode(0x1000, {kAdrX0}), Ne(Encode(0x1000, {kMovX0Sp})));
+}
+
 TEST(StableHashTest, CombineDependsOnOrder) {
   EXPECT_THAT(GetStableHash("abc"), Ne(GetStableHash("abd")));
   EXPECT_THAT(CombineStableHash(CombineStableHash(1, 2), 3),
