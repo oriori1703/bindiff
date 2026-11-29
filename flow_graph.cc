@@ -295,6 +295,121 @@ void MergeFallThroughBasicBlocks(size_t entry_vertex,
   edge_properties->resize(num_edges);
 }
 
+// Returns for every basic block of a flow graph, in the order of its
+// basic_block_index, which registers hold a page address whenever control
+// arrives there: those that do at the end of every basic block leading to it.
+// The encoder by itself goes through the instructions in address order, which
+// is not the order they run in. A register written on the way out of the
+// function, a restore from the stack for example, would end its use as a page
+// for all code at higher addresses, and one loaded on one of two paths would
+// count as loaded on both.
+std::vector<uint32_t> PageRegistersOnEntry(
+    const BinExport2& proto, const BinExport2::FlowGraph& proto_flow_graph,
+    PositionIndependentEncoder encoder) {
+  const int num_blocks = proto_flow_graph.basic_block_index_size();
+  std::vector<uint32_t> on_entry(num_blocks, 0);
+  if (num_blocks < 2 || !encoder.position_independent()) {
+    return on_entry;
+  }
+
+  // What a basic block does to the registers: those it leaves holding a page
+  // whatever came before, and those it leaves alone.
+  std::vector<uint32_t> loads(num_blocks);
+  std::vector<uint32_t> keeps(num_blocks);
+  std::string scratch;
+  bool any_load = false;
+  for (int block = 0; block < num_blocks; ++block) {
+    const auto& proto_basic_block =
+        proto.basic_block(proto_flow_graph.basic_block_index(block));
+    for (const uint32_t before : {uint32_t{0}, ~uint32_t{0}}) {
+      encoder.set_page_registers(before);
+      for (const auto& range : proto_basic_block.instruction_index()) {
+        const int end = range.has_end_index() ? range.end_index()
+                                              : range.begin_index() + 1;
+        for (int i = range.begin_index(); i < end; ++i) {
+          scratch.clear();
+          encoder.Append(/*address=*/0, proto.instruction(i).raw_bytes(),
+                         &scratch);
+        }
+      }
+      (before == 0 ? loads : keeps)[block] = encoder.page_registers();
+    }
+    any_load |= loads[block] != 0;
+  }
+  if (!any_load) {
+    return on_entry;
+  }
+
+  std::vector<std::pair<int, int>> block_of;  // Proto index to position.
+  block_of.reserve(num_blocks);
+  for (int block = 0; block < num_blocks; ++block) {
+    block_of.emplace_back(proto_flow_graph.basic_block_index(block), block);
+  }
+  std::sort(block_of.begin(), block_of.end());
+  const auto find_block = [&block_of](int proto_index) {
+    const auto found = std::lower_bound(block_of.begin(), block_of.end(),
+                                        std::make_pair(proto_index, 0));
+    return found != block_of.end() && found->first == proto_index
+               ? found->second
+               : -1;
+  };
+  const int entry = find_block(proto_flow_graph.entry_basic_block_index());
+  std::vector<std::vector<int>> predecessors(num_blocks);
+  std::vector<std::vector<int>> successors(num_blocks);
+  for (const auto& edge : proto_flow_graph.edge()) {
+    const int source = find_block(edge.source_basic_block_index());
+    const int target = find_block(edge.target_basic_block_index());
+    if (source >= 0 && target >= 0) {
+      predecessors[target].push_back(source);
+      successors[source].push_back(target);
+    }
+  }
+  if (entry < 0) {
+    return on_entry;
+  }
+
+  // Only what can be reached from the entry point counts as leading anywhere.
+  std::vector<bool> reachable(num_blocks, false);
+  std::vector<int> pending = {entry};
+  reachable[entry] = true;
+  while (!pending.empty()) {
+    const int block = pending.back();
+    pending.pop_back();
+    for (const int successor : successors[block]) {
+      if (!reachable[successor]) {
+        reachable[successor] = true;
+        pending.push_back(successor);
+      }
+    }
+  }
+  // Start from every register and take away, until nothing changes.
+  for (int block = 0; block < num_blocks; ++block) {
+    if (reachable[block] && block != entry) {
+      on_entry[block] = ~uint32_t{0};
+    }
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (int block = 0; block < num_blocks; ++block) {
+      if (!reachable[block] || block == entry) {
+        continue;
+      }
+      uint32_t registers = ~uint32_t{0};
+      for (const int predecessor : predecessors[block]) {
+        if (reachable[predecessor]) {
+          registers &= (on_entry[predecessor] & keeps[predecessor]) |
+                       loads[predecessor];
+        }
+      }
+      if (registers != on_entry[block]) {
+        on_entry[block] = registers;
+        changed = true;
+      }
+    }
+  }
+  return on_entry;
+}
+
 // instruction_cache needs to be passed in because otherwise flow graphs
 // wouldn't be thread safe. The cache has to be a thread local object.
 absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
@@ -334,6 +449,9 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   std::vector<Address> direct_branches;
   std::vector<Transfer> transfers;
   std::string function_raw_bytes;
+  std::vector<FlowGraph::BlockStart> block_starts;
+  const std::vector<uint32_t> page_registers_on_entry =
+      PageRegistersOnEntry(proto, proto_flow_graph, encoder);
   // Indices into the instructions of those that only exist in one of the
   // linker's encodings of an address computation.
   std::vector<uint32_t> elided_instructions;
@@ -350,6 +468,12 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
     const BinExport2::BasicBlock& proto_basic_block(proto.basic_block(
         proto_flow_graph.basic_block_index(basic_block_index)));
     std::string& basic_block_bytes = temp_bytes[basic_block_index];
+    encoder.set_page_registers(page_registers_on_entry[basic_block_index]);
+    if (temp_vertices.size() > 1 && flow_graph->position_independent_) {
+      block_starts.push_back(
+          {static_cast<uint32_t>(function_raw_bytes.size()),
+           page_registers_on_entry[basic_block_index]});
+    }
 
     VertexInfo& vertex_info(temp_vertices[basic_block_index]);
     vertex_info.instruction_start_ = flow_graph->instructions_.size();
@@ -475,6 +599,7 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
     }
     flow_graph->transfers_.shrink_to_fit();
     flow_graph->raw_bytes_ = std::move(function_raw_bytes);
+    flow_graph->block_starts_ = std::move(block_starts);
   }
 
   for (const Address target : direct_branches) {
@@ -900,23 +1025,50 @@ uint64_t FlowGraph::GetHash() const { return byte_hash_; }
 namespace {
 
 // The largest function, in bytes of instructions, that is put in the place of
-// a call to it, and how far this goes down the callees of callees.
+// a call to it, how far this goes down the callees of callees, and how many
+// bytes it may add to one function.
 constexpr size_t kMaxInlinedBytes = 4 * 24;
-constexpr int kMaxInlineDepth = 4;
+constexpr int kMaxInlineDepth = 8;
+constexpr size_t kMaxInlinedBytesPerFunction = 4 * 4096;
 
 constexpr uint32_t kReturn = 0xD65F03C0;
+// What a function that calls another function does around the call, and what
+// is of no use once its instructions stand in the place of a call to it:
+// STP X29, X30, [SP, #-16]!; MOV X29, SP; ... LDP X29, X30, [SP], #16
+constexpr uint32_t kPushFrame = 0xA9BF7BFD;
+constexpr uint32_t kSetFramePointer = 0x910003FD;
+constexpr uint32_t kPopFrame = 0xA8C17BFD;
+// STR X30, [SP, #-16]!; ... LDR X30, [SP], #16
+constexpr uint32_t kPushLinkRegister = 0xF81F0FFE;
+constexpr uint32_t kPopLinkRegister = 0xF84107FE;
 
-uint32_t LastWord(const std::string& bytes) {
-  if (bytes.size() < 4) {
+uint32_t WordAt(const std::string& bytes, size_t offset) {
+  if (offset + 4 > bytes.size()) {
     return 0;
   }
-  const auto* last =
-      reinterpret_cast<const uint8_t*>(bytes.data() + bytes.size() - 4);
-  return last[0] | last[1] << 8 | last[2] << 16 |
-         static_cast<uint32_t>(last[3]) << 24;
+  const auto* word = reinterpret_cast<const uint8_t*>(bytes.data() + offset);
+  return word[0] | word[1] << 8 | word[2] << 16 |
+         static_cast<uint32_t>(word[3]) << 24;
+}
+
+uint32_t LastWord(const std::string& bytes) {
+  return bytes.size() < 4 ? 0 : WordAt(bytes, bytes.size() - 4);
 }
 
 bool IsBranch(uint32_t word) { return (word & 0xFC000000) == 0x14000000; }
+// BR Xn
+bool IsBranchRegister(uint32_t word) {
+  return (word & 0xFFFFFC1F) == 0xD61F0000;
+}
+// MOV Xn, X30, as a function does to keep its return address while it calls
+// code that does not follow the calling convention.
+bool IsSaveLinkRegister(uint32_t word) {
+  return (word & 0xFFFFFFE0) == 0xAA1E03E0 && (word & 0x1F) != 30;
+}
+// MOV X30, Xn for the register of `save`.
+bool IsRestoreLinkRegister(uint32_t word, uint32_t save) {
+  return word == (0xAA0003FE | (save & 0x1F) << 16);
+}
 
 }  // namespace
 
@@ -926,37 +1078,85 @@ bool FlowGraph::IsInlineCandidate() const {
     return false;
   }
   const uint32_t last = LastWord(raw_bytes_);
-  return last == kReturn || IsBranch(last);
+  return last == kReturn || IsBranch(last) || IsBranchRegister(last);
 }
 
-void FlowGraph::AppendInlined(int depth, bool as_callee,
-                              std::string* out) const {
+void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
+                              std::string* out,
+                              std::vector<BlockStart>* block_starts) const {
   const size_t start = out->size();
+  auto block_start = block_starts_.begin();
+  // Appends the bytes from `position` up to `end`, and notes the basic blocks
+  // that start there or at `end`.
   size_t position = 0;
+  const auto append_own = [&](size_t end) {
+    if (block_starts != nullptr) {
+      for (; block_start != block_starts_.end() && block_start->offset <= end;
+           ++block_start) {
+        const size_t offset = std::max<size_t>(block_start->offset, position);
+        block_starts->push_back(
+            {static_cast<uint32_t>(out->size() + offset - position),
+             block_start->page_registers});
+      }
+    }
+    out->append(raw_bytes_, position, end - position);
+  };
   for (const Transfer& transfer : transfers_) {
     const FlowGraph* target = depth < kMaxInlineDepth
                                   ? call_graph_->GetFlowGraph(transfer.target)
                                   : nullptr;
-    if (target == nullptr || target == this || !target->IsInlineCandidate()) {
+    if (target == nullptr || target == this || !target->IsInlineCandidate() ||
+        target->raw_bytes_.size() > *budget) {
       continue;
     }
-    out->append(raw_bytes_, position, transfer.offset - position);
+    *budget -= target->raw_bytes_.size();
+    append_own(transfer.offset);
+    position = transfer.offset + 4;
+    // A return address kept in another register around the call is not kept
+    // around the instructions that take the place of the call.
+    if (transfer.call && out->size() >= start + 4 &&
+        IsSaveLinkRegister(LastWord(*out)) &&
+        IsRestoreLinkRegister(WordAt(raw_bytes_, position), LastWord(*out))) {
+      out->resize(out->size() - 4);
+      position += 4;
+    }
     // In place of a call the callee without its return, in place of a branch
     // all of it.
-    target->AppendInlined(depth + 1, /*as_callee=*/transfer.call, out);
-    position = transfer.offset + 4;
+    target->AppendInlined(depth + 1, /*as_callee=*/transfer.call, budget, out,
+                          nullptr);
   }
-  out->append(raw_bytes_, position, std::string::npos);
+  append_own(raw_bytes_.size());
 
-  if (as_callee && out->size() >= start + 4) {
-    const uint32_t last = LastWord(*out);
-    if (last == kReturn) {
-      out->resize(out->size() - 4);
-    } else if (IsBranch(last)) {
-      // Leaving for another function and returning from there to the caller
-      // is a call of that function: turn the B into a BL.
-      (*out)[out->size() - 1] |= static_cast<char>(0x80);
-    }
+  if (!as_callee || out->size() < start + 4) {
+    return;
+  }
+  const uint32_t last = LastWord(*out);
+  if (last == kReturn) {
+    out->resize(out->size() - 4);
+  } else if (IsBranch(last)) {
+    // Leaving for another function and returning from there to the caller is
+    // a call of that function: turn the B into a BL.
+    (*out)[out->size() - 1] |= static_cast<char>(0x80);
+  } else if (IsBranchRegister(last)) {
+    // Likewise, BR into BLR.
+    (*out)[out->size() - 2] |= static_cast<char>(0x20);
+  }
+  // Without its return the callee no longer needs to keep the return address
+  // of its own caller around the calls it makes.
+  const auto remove_word = [&](size_t offset) {
+    out->erase(offset, 4);
+  };
+  const size_t size = out->size() - start;
+  if (size >= 12 && WordAt(*out, start) == kPushFrame &&
+      WordAt(*out, start + 4) == kSetFramePointer &&
+      LastWord(*out) == kPopFrame) {
+    out->resize(out->size() - 4);
+    remove_word(start + 4);
+    remove_word(start);
+  } else if (size >= 8 && WordAt(*out, start) == kPushLinkRegister &&
+             LastWord(*out) == kPopLinkRegister) {
+    out->resize(out->size() - 4);
+    remove_word(start);
   }
 }
 
@@ -968,14 +1168,21 @@ uint64_t FlowGraph::GetHashWithInlinedCallees() const {
   if (!inlined_hash_valid_) {
     std::string inlined;
     inlined.reserve(raw_bytes_.size());
-    AppendInlined(0, /*as_callee=*/false, &inlined);
+    std::vector<BlockStart> block_starts;
+    size_t budget = kMaxInlinedBytesPerFunction;
+    AppendInlined(0, /*as_callee=*/false, &budget, &inlined, &block_starts);
     // Make the bytes position independent only now. An address can be put
     // together across what used to be a call, its page loaded in a fragment
     // and the offset added in the function.
     PositionIndependentEncoder encoder("aarch64");
     std::string bytes;
     bytes.reserve(inlined.size());
+    auto block_start = block_starts.begin();
     for (size_t i = 0; i + 4 <= inlined.size(); i += 4) {
+      for (; block_start != block_starts.end() && block_start->offset <= i;
+           ++block_start) {
+        encoder.set_page_registers(block_start->page_registers);
+      }
       encoder.Append(/*address=*/0, absl::string_view(inlined).substr(i, 4),
                      &bytes);
     }

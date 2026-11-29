@@ -275,6 +275,13 @@ class FlowGraph {
   void MarkLoops();
   uint64_t GetHashWithCallees(int depth) const;
 
+  // Where a basic block starts in a sequence of instruction bytes, and which
+  // registers hold a page address there.
+  struct BlockStart {
+    uint32_t offset;
+    uint32_t page_registers;
+  };
+
   // A direct call or unconditional branch to another function.
   struct Transfer {
     uint32_t offset;  // Of the instruction in raw_bytes_
@@ -285,8 +292,12 @@ class FlowGraph {
   bool IsInlineCandidate() const;
   // Appends the instruction bytes with small callees put in place. With
   // `as_callee` what ends the function is left out or adjusted, so that the
-  // result can stand in for a call to this function.
-  void AppendInlined(int depth, bool as_callee, std::string* out) const;
+  // result can stand in for a call to this function. `budget` is how many
+  // more bytes may be added by putting callees in place. `block_starts`, if
+  // given, receives where in `out` the basic blocks of this function start.
+  void AppendInlined(int depth, bool as_callee, size_t* budget,
+                     std::string* out,
+                     std::vector<BlockStart>* block_starts) const;
 
   Graph graph_;
   AddressToLevelMap level_for_call_;
@@ -311,6 +322,9 @@ class FlowGraph {
   // GetHashWithInlinedCallees() where the hash is position independent, and
   // where they call or leave for another function.
   std::string raw_bytes_;
+  // For functions of several basic blocks, where in raw_bytes_ each basic
+  // block starts and which registers hold a page address there.
+  std::vector<BlockStart> block_starts_;
   std::vector<Transfer> transfers_;
   mutable uint64_t inlined_hash_ = 0;
   mutable bool inlined_hash_valid_ = false;

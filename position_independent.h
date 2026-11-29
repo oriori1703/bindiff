@@ -71,6 +71,13 @@ class PositionIndependentEncoder {
   // Starts a new function.
   void Reset() { page_registers_ = 0; }
 
+  // The registers that hold a page address, bit n for Xn. The encoder follows
+  // them from one instruction to the next in the order it is given them. Where
+  // control arrives from elsewhere, at the start of a basic block, the caller
+  // sets what holds there, see PageRegistersOnEntry() in flow_graph.cc.
+  uint32_t page_registers() const { return page_registers_; }
+  void set_page_registers(uint32_t registers) { page_registers_ = registers; }
+
   // Appends the instruction at `address` to `out`. Instructions of a function
   // have to be passed in address order.
   Encoded Append(Address address, absl::string_view raw_bytes,

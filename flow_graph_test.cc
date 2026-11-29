@@ -260,6 +260,44 @@ TEST(FlowGraphFromProtoTest, ElidedInstructionStartingABasicBlockStays) {
   ExpectSameCode(*split, *whole);
 }
 
+// Which registers hold a page address follows the control flow, not the
+// order of the instructions.
+TEST(FlowGraphFromProtoTest, PageRegistersFollowControlFlow) {
+  constexpr uint32_t kAdrpX19 = 0x90000013;
+  constexpr uint32_t kLdpX19X20 = 0xA8C153F3;  // LDP X19, X20, [SP], #16
+  constexpr uint32_t kLdrX0X19 = 0xF9400A60;   // LDR X0, [X19, #0x10]
+  constexpr uint32_t kLdrX0X19Other = 0xF9400E60;  // LDR X0, [X19, #0x18]
+  constexpr uint32_t kLdrX0X8Other = 0xF9400D00;   // LDR X0, [X8, #0x18]
+  // An early return restores X19 from the stack. The load at the end still
+  // goes through the page that the first basic block put there.
+  const auto early_return = [&](uint32_t load) {
+    return LoadedFunction({{{"ADRP", {kAdrpX19}}, {"CBZ", {kCbzX0}}},
+                           {{"LDP", {kLdpX19X20}}, {"RET", {kRet}}},
+                           {{"LDR", {load}}, {"RET", {kRet}}}},
+                          {{0, 2, kTrue}, {0, 1, kFalse}});
+  };
+  LoadedFunction one = early_return(kLdrX0X19);
+  LoadedFunction other = early_return(kLdrX0X19Other);
+  EXPECT_EQ(one->GetHash(), other->GetHash());
+  EXPECT_EQ(one->GetHashWithInlinedCallees(),
+            other->GetHashWithInlinedCallees());
+
+  // X8 is loaded with a page on one of two ways to the load. On the other it
+  // holds something else, and the offset is an offset.
+  const auto one_path = [&](uint32_t load) {
+    return LoadedFunction({{{"CBZ", {kCbzX0}}},
+                           {{"ADRP", {kAdrpX8}}},
+                           {{"LDR", {load}}, {"RET", {kRet}}}},
+                          {{0, 2, kTrue}, {0, 1, kFalse},
+                           {1, 2, kUnconditional}});
+  };
+  LoadedFunction one_page = one_path(kLdrX0X8);
+  LoadedFunction other_page = one_path(kLdrX0X8Other);
+  EXPECT_NE(one_page->GetHash(), other_page->GetHash());
+  EXPECT_NE(one_page->GetHashWithInlinedCallees(),
+            other_page->GetHashWithInlinedCallees());
+}
+
 // Several AArch64 functions, each a single basic block at its address.
 class LoadedBinary {
  public:
@@ -367,6 +405,39 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
             whole_address.at(0x1000).GetHashWithInlinedCallees());
   EXPECT_NE(split_address.at(0x1000).GetHash(),
             whole_address.at(0x1000).GetHash());
+
+  // A fragment that makes a call keeps the return address of its own caller
+  // around it, in a frame record or by itself.
+  constexpr uint32_t kLdrX0X0 = 0xF9400000;
+  constexpr uint32_t kPushFrame = 0xA9BF7BFD;
+  constexpr uint32_t kMovX29Sp = 0x910003FD;
+  constexpr uint32_t kPopFrame = 0xA8C17BFD;
+  constexpr uint32_t kPushLr = 0xF81F0FFE;
+  constexpr uint32_t kPopLr = 0xF84107FE;
+  constexpr uint32_t kBlrX22 = 0xD63F02C0;
+  constexpr uint32_t kBrX22 = 0xD61F02C0;
+  LoadedBinary call_in_place({{0x1000, {kLdrX0X0, kBlrX22, kAddX0, kRet}}});
+  LoadedBinary call_in_frame(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000, {kPushFrame, kMovX29Sp, kLdrX0X0, kBlrX22, kPopFrame, kRet}}});
+  LoadedBinary call_with_lr_pushed(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000, {kPushLr, kLdrX0X0, kBlrX22, kPopLr, kRet}}});
+  // The fragment ends in the call, made as a jump through a register.
+  LoadedBinary call_as_jump({{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+                             {0x5000, {kLdrX0X0, kBrX22}}});
+  // The function keeps its own return address in a register around a call
+  // of a fragment that does not follow the calling convention.
+  constexpr uint32_t kMovX1X30 = 0xAA1E03E1;
+  constexpr uint32_t kMovX30X1 = 0xAA0103FE;
+  LoadedBinary lr_in_register(
+      {{0x1000, {kMovX1X30, BlTo(0x1004, 0x5000), kMovX30X1, kAddX0, kRet}},
+       {0x5000, {kLdrX0X0, kBlrX22, kRet}}});
+  for (const LoadedBinary* binary :
+       {&call_in_frame, &call_with_lr_pushed, &call_as_jump, &lr_in_register}) {
+    EXPECT_EQ(binary->at(0x1000).GetHashWithInlinedCallees(),
+              call_in_place.at(0x1000).GetHashWithInlinedCallees());
+  }
 
   // Other instructions in the fragment are other code.
   LoadedBinary other({{0x1000, {BlTo(0x1000, 0x5000), BlTo(0x1004, 0x9000),
