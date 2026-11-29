@@ -28,7 +28,9 @@
 #include "third_party/absl/log/log.h"
 #include "third_party/absl/status/status.h"
 #include "third_party/absl/strings/str_cat.h"
+#include "third_party/absl/strings/ascii.h"
 #include "third_party/absl/strings/string_view.h"
+#include "third_party/absl/strings/strip.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
 #include "third_party/zynamics/binexport/util/filesystem.h"
@@ -94,6 +96,38 @@ void CallGraph::SetExeHash(std::string hash) {
   exe_hash_ = std::move(hash);
 }
 
+bool IsAddressDerivedName(absl::string_view name) {
+  while (absl::ConsumePrefix(&name, "j_")) {
+  }
+  static constexpr absl::string_view kPrefixes[] = {
+      "sub_", "loc_", "locret_", "def_", "jpt_", "nullsub_", "unk_", "off_"};
+  bool has_prefix = false;
+  for (const absl::string_view prefix : kPrefixes) {
+    if (absl::ConsumePrefix(&name, prefix)) {
+      has_prefix = true;
+      break;
+    }
+  }
+  if (!has_prefix) {
+    return false;
+  }
+  size_t hex_digits = 0;
+  while (hex_digits < name.size() && absl::ascii_isxdigit(name[hex_digits])) {
+    ++hex_digits;
+  }
+  if (hex_digits == 0) {
+    return false;
+  }
+  name.remove_prefix(hex_digits);
+  // IDA numbers names that would otherwise repeat.
+  if (absl::ConsumePrefix(&name, "_")) {
+    return !name.empty() &&
+           std::all_of(name.begin(), name.end(),
+                       [](char c) { return absl::ascii_isdigit(c); });
+  }
+  return name.empty();
+}
+
 absl::Status CallGraph::Read(const BinExport2& proto,
                              const std::string& filename) {
   filename_ = filename;
@@ -121,12 +155,13 @@ absl::Status CallGraph::Read(const BinExport2& proto,
 
     temp_addresses[i] = vertex.address_;
     if (proto_vertex.has_mangled_name()) {
-      vertex.flags_ |= VERTEX_NAME;
       vertex.name_ = proto_vertex.mangled_name();
+      if (!IsAddressDerivedName(vertex.name_)) {
+        vertex.flags_ |= VERTEX_NAME;
+      }
     }
     if (proto_vertex.has_demangled_name()) {
       assert(proto_vertex.has_mangled_name());
-      vertex.flags_ |= VERTEX_NAME;
       vertex.flags_ |= VERTEX_DEMANGLED_NAME;
       vertex.demangled_name_ = proto_vertex.demangled_name();
     }

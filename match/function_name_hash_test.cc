@@ -123,5 +123,45 @@ TEST_F(FunctionNameHashTest, MatchesEqualNamesNextToCollidingName) {
   }
 }
 
+// Several symbols can share a demangled name. They are matched by their raw
+// names, wherever they are.
+TEST_F(FunctionNameHashTest, RawNamesTellEqualDemangledNamesApart) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({MakeNamedFunction(0x10000, "_mangled_a"),
+                                    MakeNamedFunction(0x20000, "_mangled_b")})
+                     .Build(cache_);
+  auto secondary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeNamedFunction(0x30000, "_mangled_b"),
+                         MakeNamedFunction(0x40000, "_mangled_a")})
+          .Build(cache_);
+  for (DiffBinary* binary : {primary.get(), secondary.get()}) {
+    for (auto [it, end] = boost::vertices(binary->call_graph.GetGraph());
+         it != end; ++it) {
+      binary->call_graph.SetDemangledName(*it, "the same for both");
+    }
+  }
+
+  EXPECT_TRUE(Match(*primary, *secondary));
+  ASSERT_THAT(fixed_points_, SizeIs(2));
+  for (const FixedPoint& fixed_point : fixed_points_) {
+    EXPECT_EQ(fixed_point.GetPrimary()->GetName(),
+              fixed_point.GetSecondary()->GetName());
+  }
+}
+
+TEST(AddressDerivedNameTest, RecognizesDisassemblerMadeNames) {
+  for (const char* name :
+       {"sub_401000", "j_sub_401000", "j_j_sub_401000", "def_102C455C0",
+        "j_def_100BCE678_8", "loc_1000", "nullsub_12", "locret_4010AB"}) {
+    EXPECT_TRUE(IsAddressDerivedName(name)) << name;
+  }
+  for (const char* name :
+       {"main", "sub_", "sub_routine", "j_memcpy", "def_", "subtract_401000",
+        "-[Foo sub_1000]", "sub_401000_x", "_objc_msgSend$version_2", ""}) {
+    EXPECT_FALSE(IsAddressDerivedName(name)) << name;
+  }
+}
+
 }  // namespace
 }  // namespace security::bindiff

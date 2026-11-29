@@ -15,6 +15,8 @@
 #include "third_party/zynamics/bindiff/match/call_graph.h"
 
 #include <algorithm>
+#include <map>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -181,6 +183,109 @@ bool FindFixedPointsEdge(const FlowGraph* primary_parent,
     edges2_it = next_edge2_it;
   }
   return fixed_points_discovered;
+}
+
+namespace {
+
+// Functions of one side that share a feature, in address order.
+using Group = std::vector<FlowGraph*>;
+using Groups = std::map<uint64_t, Group>;
+
+Groups GroupBy(const FlowGraphs& flow_graphs,
+               const std::function<bool(const FlowGraph*)>& is_candidate,
+               const std::function<uint64_t(const FlowGraph&)>& feature) {
+  Groups groups;
+  for (FlowGraph* graph : flow_graphs) {
+    if (is_candidate(graph)) {
+      groups[feature(*graph)].push_back(graph);
+    }
+  }
+  return groups;
+}
+
+void RemoveMatched(Group* group) {
+  group->erase(std::remove_if(group->begin(), group->end(),
+                              [](const FlowGraph* graph) {
+                                return graph->GetFixedPoint() != nullptr;
+                              }),
+               group->end());
+}
+
+bool AddMatch(FlowGraph* primary, FlowGraph* secondary,
+              const MatchingStep& step, MatchingContext& context,
+              const MatchingStepsFlowGraph& default_steps) {
+  const auto [fixed_point_it, inserted] =
+      context.AddFixedPoint(primary, secondary, step.name());
+  if (!inserted) {
+    return false;
+  }
+  FixedPoint& fixed_point = const_cast<FixedPoint&>(*fixed_point_it);
+  FindFixedPointsBasicBlock(&fixed_point, &context, default_steps);
+  UpdateFixedPointConfidence(fixed_point);
+  return true;
+}
+
+}  // namespace
+
+bool FindFixedPointsInGroups(
+    const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
+    FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+    MatchingContext& context, MatchingSteps& matching_steps,
+    const MatchingStepsFlowGraph& default_steps,
+    const std::function<bool(const FlowGraph*)>& is_candidate,
+    const std::function<uint64_t(const FlowGraph&)>& feature,
+    const std::function<uint64_t(const FlowGraph&)>& refine) {
+  const MatchingStep& step = *matching_steps.front();
+  matching_steps.pop_front();
+
+  Groups groups_1 = GroupBy(flow_graphs_1, is_candidate, feature);
+  Groups groups_2 = GroupBy(flow_graphs_2, is_candidate, feature);
+  bool discovered = false;
+  for (auto& [key, primary] : groups_1) {
+    const auto found = groups_2.find(key);
+    if (found == groups_2.end()) {
+      continue;
+    }
+    Group& secondary = found->second;
+    if (primary.size() == 1 && secondary.size() == 1) {
+      discovered |= AddMatch(primary.front(), secondary.front(), step, context,
+                             default_steps);
+      continue;
+    }
+
+    if (!matching_steps.empty()) {
+      MatchingStep* drill_down_step = matching_steps.front();
+      FlowGraphs drill_down_1(primary.begin(), primary.end());
+      FlowGraphs drill_down_2(secondary.begin(), secondary.end());
+      discovered |= drill_down_step->FindFixedPoints(
+          primary_parent, secondary_parent, drill_down_1, drill_down_2,
+          context, matching_steps, default_steps);
+      matching_steps.push_front(drill_down_step);
+      RemoveMatched(&primary);
+      RemoveMatched(&secondary);
+    }
+
+    Groups refined_1, refined_2;
+    for (FlowGraph* graph : primary) {
+      refined_1[refine(*graph)].push_back(graph);
+    }
+    for (FlowGraph* graph : secondary) {
+      refined_2[refine(*graph)].push_back(graph);
+    }
+    for (const auto& [refined_key, refined_primary] : refined_1) {
+      const auto refined_found = refined_2.find(refined_key);
+      if (refined_found == refined_2.end()) {
+        continue;
+      }
+      const Group& refined_secondary = refined_found->second;
+      for (size_t i = 0;
+           i < refined_primary.size() && i < refined_secondary.size(); ++i) {
+        discovered |= AddMatch(refined_primary[i], refined_secondary[i], step,
+                               context, default_steps);
+      }
+    }
+  }
+  return discovered;
 }
 
 bool CheckExtraConditions(const FlowGraph* primary, const FlowGraph* secondary,

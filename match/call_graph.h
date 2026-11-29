@@ -231,6 +231,29 @@ bool FindFixedPoints(const FlowGraph* primary_parent,
   return fix_points_discovered;
 }
 
+// Matches functions that have the same `feature` on both sides, and takes
+// care of those that share it with others on their side.
+//
+// Functions that share a feature are first handed to the remaining steps,
+// which may tell them apart by where they sit in the call graph. What those
+// steps leave is split further by `refine`, and functions that still cannot be
+// told apart are paired in address order. This is for features that leave
+// little doubt, such as the same code or the same name, so that the worst
+// that happens is that one copy is taken for another.
+//
+// The plain FindFixedPoints() above only hands such functions on, and the edge
+// based steps drop every function that has no call graph edge they can use.
+// A group of identical functions then mostly stays unmatched at this step and
+// is paired with unrelated functions further down.
+bool FindFixedPointsInGroups(
+    const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
+    FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+    MatchingContext& context, MatchingSteps& matching_steps,
+    const MatchingStepsFlowGraph& default_steps,
+    const std::function<bool(const FlowGraph*)>& is_candidate,
+    const std::function<uint64_t(const FlowGraph&)>& feature,
+    const std::function<uint64_t(const FlowGraph&)>& refine);
+
 bool FindFixedPointsEdge(const FlowGraph* primary_parent,
                          const FlowGraph* secondary_parent,
                          EdgeFeatures* edges1, EdgeFeatures* edges2,

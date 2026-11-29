@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "third_party/absl/status/status.h"
+#include "third_party/absl/strings/string_view.h"
 #include "third_party/zynamics/bindiff/comment.h"
 #include "third_party/zynamics/bindiff/graph_util.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
@@ -31,6 +32,14 @@
 namespace security::bindiff {
 
 class FlowGraph;
+
+// Returns whether `name` is one a disassembler made up from an address, such
+// as "sub_401000", "j_sub_401000" or "def_102C455C0". Such a name says where a
+// function is, not what it is, and differs between two builds of the same
+// code. Exporters are expected to leave these out, but IDA marks some of
+// them, the default cases of switch statements for example, as chosen by the
+// user.
+bool IsAddressDerivedName(absl::string_view name);
 
 class CallGraph {
  public:
