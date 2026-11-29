@@ -567,6 +567,28 @@ TEST(FlowGraphFromProtoTest, SmallCalleesCanEndPageRegisters) {
   // The fragment overwrites X19: the offset is an offset into what X0 held.
   EXPECT_NE(build(kLdrX0X19, kMovX19X0).at(0x1000).GetHash(),
             build(kLdrX0X19Other, kMovX19X0).at(0x1000).GetHash());
+  // A fragment saves X19 in a fragment of its own and restores it in a third
+  // that it leaves for: the page is still there after all of that.
+  constexpr uint32_t kPushX19 = 0xF81F0FF3;  // STR X19, [SP, #-16]!
+  constexpr uint32_t kPopX19 = 0xF84107F3;   // LDR X19, [SP], #16
+  const auto saved = [&](uint32_t load, uint32_t restore) {
+    return LoadedBinary(
+        {{0x1000, {kAdrpX19, BlTo(0x1004, 0x5000), load, kRet}},
+         {0x5000, {BlTo(0x5000, 0x6000), kMovX19X0, BTo(0x5008, 0x7000)}},
+         {0x6000, {kPushX19, kRet}},
+         {0x7000, {restore, kRet}}});
+  };
+  EXPECT_EQ(saved(kLdrX0X19, kPopX19).at(0x1000).GetHash(),
+            saved(kLdrX0X19Other, kPopX19).at(0x1000).GetHash());
+  EXPECT_EQ(
+      saved(kLdrX0X19, kPopX19).at(0x1000).GetHashWithInlinedCallees(),
+      saved(kLdrX0X19Other, kPopX19).at(0x1000).GetHashWithInlinedCallees());
+  constexpr uint32_t kAddSp16 = 0x910043FF;  // ADD SP, SP, #16
+  EXPECT_NE(saved(kLdrX0X19, kAddSp16).at(0x1000).GetHash(),
+            saved(kLdrX0X19Other, kAddSp16).at(0x1000).GetHash());
+  EXPECT_NE(
+      saved(kLdrX0X19, kAddSp16).at(0x1000).GetHashWithInlinedCallees(),
+      saved(kLdrX0X19Other, kAddSp16).at(0x1000).GetHashWithInlinedCallees());
   // The fragment leaves X19 alone: still the page.
   EXPECT_EQ(build(kLdrX0X19, kMovX1X20).at(0x1000).GetHash(),
             build(kLdrX0X19Other, kMovX1X20).at(0x1000).GetHash());

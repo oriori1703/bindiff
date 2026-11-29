@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "third_party/absl/strings/ascii.h"
 #include "third_party/absl/strings/match.h"
@@ -104,6 +105,9 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
       if (call_effects_ != nullptr && effect != call_effects_->end()) {
         page_registers_ =
             (page_registers_ & effect->second.keeps) | effect->second.loads;
+        if (!effect->second.leaves_stack_alone) {
+          ForgetStack();
+        }
       } else {
         page_registers_ &= ~kCallerSavedRegisters;
       }
@@ -121,7 +125,9 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     masked &= 0xFFF8001F;
     result.branch_target = address + 4 * SignExtend((word >> 5) & 0x3FFF, 14);
   } else if ((word & 0x9F000000) == 0x90000000) {  // ADRP
-    page_registers_ |= uint32_t{1} << rd;
+    if (rd != 31) {
+      page_registers_ |= uint32_t{1} << rd;
+    }
     result.kind = Kind::kElided;
   } else if ((word & 0x9F000000) == 0x10000000) {  // ADR
     page_registers_ &= ~(uint32_t{1} << rd);
@@ -195,6 +201,8 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     page_registers_ &= ~(uint32_t{1} << rd);
   }
 
+  TrackStack(word);
+
   if (result.kind != Kind::kElided) {
     out->push_back(static_cast<char>(masked));
     out->push_back(static_cast<char>(masked >> 8));
@@ -202,6 +210,157 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     out->push_back(static_cast<char>(masked >> 24));
   }
   return result;
+}
+
+void PositionIndependentEncoder::EndCallerSavedRegisters() {
+  page_registers_ &= ~kCallerSavedRegisters;
+}
+
+void PositionIndependentEncoder::ForgetStack() {
+  stack_slots_.clear();
+  stack_known_ = false;
+}
+
+void PositionIndependentEncoder::TrackStack(uint32_t word) {
+  constexpr uint32_t kStackPointer = 31;
+  const uint32_t rt = word & 0x1F;
+  const uint32_t rn = (word >> 5) & 0x1F;
+  // What is below the stack pointer is no longer anyone's.
+  const auto moved_up = [this] {
+    std::erase_if(stack_slots_, [this](const StackSlot& slot) {
+      return slot.offset < stack_pointer_;
+    });
+  };
+
+  // Instructions that write the stack pointer.
+  if ((word & 0x1F800000) == 0x11000000) {  // ADD, SUB (immediate)
+    if (rt != kStackPointer || (word & 0x20000000)) {
+      return;  // Another register, or only the flags
+    }
+    if (rn != kStackPointer || !(word & 0x80000000)) {
+      ForgetStack();
+      return;
+    }
+    int64_t amount = (word >> 10) & 0xFFF;
+    if (word & 0x00400000) {
+      amount <<= 12;
+    }
+    if (word & 0x40000000) {
+      stack_pointer_ -= amount;
+    } else {
+      stack_pointer_ += amount;
+      moved_up();
+    }
+    return;
+  }
+  if ((word & 0x1F200000) == 0x0B200000) {  // ADD, SUB (extended register)
+    if (rt == kStackPointer && !(word & 0x20000000)) {
+      ForgetStack();
+    }
+    return;
+  }
+  if ((word & 0x1F800000) == 0x12000000) {  // AND, ORR, EOR (immediate)
+    if (rt == kStackPointer && (word & 0x60000000) != 0x60000000) {
+      ForgetStack();
+    }
+    return;
+  }
+
+  // Loads and stores through the stack pointer. A literal load has no base
+  // register.
+  if ((word & 0x0A000000) != 0x08000000 ||
+      (word & 0x3B000000) == 0x18000000 || rn != kStackPointer) {
+    return;
+  }
+  const bool vector = word & 0x04000000;
+  const uint32_t size = word >> 30;
+  int64_t address = stack_pointer_;
+  int64_t bytes_each = 0;
+  int64_t move_after = 0;
+  int count = 1;
+  bool store = false;
+  bool whole_register = false;  // An X register and all of it
+  if ((word & 0x3A000000) == 0x28000000) {  // Pairs
+    if (vector ? size == 3 : (size & 1) != 0) {
+      ForgetStack();  // LDPSW, or one that stores more than the registers
+      return;
+    }
+    bytes_each = vector ? int64_t{4} << size : (size & 2 ? 8 : 4);
+    const int64_t offset = SignExtend((word >> 15) & 0x7F, 7) * bytes_each;
+    switch ((word >> 23) & 3) {
+      case 1:  // Post-indexed
+        move_after = offset;
+        break;
+      case 3:  // Pre-indexed
+        stack_pointer_ += offset;
+        address = stack_pointer_;
+        break;
+      default:
+        address += offset;
+    }
+    count = 2;
+    store = !(word & 0x00400000);
+    whole_register = !vector && size == 2;
+  } else if ((word & 0x3B000000) == 0x39000000 ||  // Unsigned offset
+             ((word & 0x3B200000) == 0x38000000 &&
+              (word & 0x00000C00) != 0x00000800)) {  // Unscaled or indexed
+    const uint32_t opc = (word >> 22) & 3;
+    bytes_each = vector && (opc & 2) ? 16 : int64_t{1} << size;
+    if ((word & 0x3B000000) == 0x39000000) {
+      address += ((word >> 10) & 0xFFF) * bytes_each;
+    } else {
+      const int64_t offset = SignExtend((word >> 12) & 0x1FF, 9);
+      switch ((word >> 10) & 3) {
+        case 1:  // Post-indexed
+          move_after = offset;
+          break;
+        case 3:  // Pre-indexed
+          stack_pointer_ += offset;
+          address = stack_pointer_;
+          break;
+        default:
+          address += offset;
+      }
+    }
+    store = vector ? !(opc & 1) : opc == 0;
+    // Not the loads that extend a smaller value, nor a prefetch.
+    whole_register = !vector && size == 3 && opc < 2;
+  } else {
+    // With a register for an offset, exclusive, of several vectors.
+    ForgetStack();
+    return;
+  }
+
+  const uint32_t registers[2] = {rt, (word >> 10) & 0x1F};
+  if (store) {
+    if (address + count * bytes_each > 0) {
+      stored_above_stack_ = true;
+    }
+    std::erase_if(stack_slots_, [&](const StackSlot& slot) {
+      return slot.offset < address + count * bytes_each &&
+             address < slot.offset + 8;
+    });
+    for (int i = 0; whole_register && i < count; ++i) {
+      const uint32_t reg = registers[i];
+      // Register 31 is the zero register here.
+      stack_slots_.push_back(
+          {address + 8 * i,
+           reg != 31 && (page_registers_ & (uint32_t{1} << reg)) != 0,
+           page_register_sources_[reg]});
+    }
+  } else if (whole_register) {
+    for (int i = 0; i < count; ++i) {
+      const uint32_t reg = registers[i];
+      for (const StackSlot& slot : stack_slots_) {
+        if (slot.offset == address + 8 * i && slot.page && reg != 31) {
+          page_registers_ |= uint32_t{1} << reg;
+          page_register_sources_[reg] = slot.source;
+        }
+      }
+    }
+  }
+  stack_pointer_ += move_after;
+  moved_up();
 }
 
 uint64_t GetStableHash(absl::string_view data) {

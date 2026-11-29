@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <numeric>
 #include <string>
+#include <vector>
 
 #include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/strings/string_view.h"
@@ -36,6 +37,9 @@ namespace security::bindiff {
 struct PageRegisterEffect {
   uint32_t keeps = 0;
   uint32_t loads = 0;
+  // Whether it returns with the stack pointer where it was and has stored
+  // nothing at or above it.
+  bool leaves_stack_alone = false;
 };
 using PageRegisterEffects = absl::flat_hash_map<Address, PageRegisterEffect>;
 
@@ -95,6 +99,20 @@ class PositionIndependentEncoder {
     page_registers_ = registers;
     std::iota(page_register_sources_.begin(), page_register_sources_.end(),
               uint8_t{0});
+    stack_slots_.clear();
+    stack_pointer_ = 0;
+    stack_known_ = true;
+    stored_above_stack_ = false;
+  }
+
+  // Ends the registers that do not survive a call of a function that keeps
+  // to the calling convention.
+  void EndCallerSavedRegisters();
+
+  // Whether, since the last set_page_registers(), the stack pointer is back
+  // where it was and nothing was stored at or above it.
+  bool stack_unchanged() const {
+    return stack_known_ && stack_pointer_ == 0 && !stored_above_stack_;
   }
 
   // For a register that holds a page since the last set_page_registers()
@@ -119,6 +137,11 @@ class PositionIndependentEncoder {
 
  private:
   Encoded AppendWord(Address address, uint32_t word, std::string* out);
+  // Follows the stack pointer and the registers stored relative to it, so
+  // that a register that is saved and restored is the page it was before.
+  // Code is taken to store to such a place only through the stack pointer.
+  void TrackStack(uint32_t word);
+  void ForgetStack();
 
   bool aarch64_;
   // Bit n is set while Xn holds the page address an ADRP computed.
@@ -128,6 +151,18 @@ class PositionIndependentEncoder {
                                     16, 17, 18, 19, 20, 21, 22, 23,
                                     24, 25, 26, 27, 28, 29, 30, 31};
   const PageRegisterEffects* call_effects_ = nullptr;
+  // A register stored relative to the stack pointer: where, as an offset
+  // from the stack pointer at the last set_page_registers(), and whether it
+  // held a page then, see page_registers_ and page_register_sources_.
+  struct StackSlot {
+    int64_t offset;
+    bool page;
+    uint8_t source;
+  };
+  std::vector<StackSlot> stack_slots_;
+  int64_t stack_pointer_ = 0;  // As an offset, like StackSlot::offset
+  bool stack_known_ = true;
+  bool stored_above_stack_ = false;
 };
 
 // X0 to X18 and the link register, which do not survive a call by the calling

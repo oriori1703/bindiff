@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/log/check.h"
 #include "third_party/absl/log/log.h"
 #include "third_party/absl/status/status.h"
@@ -388,57 +389,111 @@ PageRegisterEffects ComputePageRegisterEffects(const BinExport2& proto) {
     }
   }
 
-  // A small function may call another one. Go around a few times, each time
-  // with what the round before found, which gives the same result whatever
-  // order the functions come in.
+  absl::flat_hash_map<Address, int> small_function_at;
+  small_function_at.reserve(functions.size());
+  for (int i = 0; i < functions.size(); ++i) {
+    small_function_at.emplace(functions[i].address, i);
+  }
+
+  // Goes through the instructions of a small function as they run, with
+  // those of the small functions it calls or leaves for where it does that.
+  // What a function does to the stack and gets back from it, a register it
+  // saves for example, can be spread over several of them.
+  struct Run {
+    PositionIndependentEncoder* encoder;
+    int words_left = 1024;
+    bool gave_up = false;  // Too deep or too long to say anything
+  };
+  constexpr int kMaxDepth = 8;
   std::string scratch;
-  for (int round = 0; round < 3; ++round) {
-    PageRegisterEffects next;
-    next.reserve(functions.size());
-    encoder.set_call_effects(round == 0 ? nullptr : &effects);
-    for (const SmallFunction& function : functions) {
-      PageRegisterEffect effect;
-      for (const uint32_t before : {uint32_t{0}, ~uint32_t{0}}) {
-        encoder.set_page_registers(before);
-        Address address = function.address;
-        for (const int block : function.flow_graph->basic_block_index()) {
-          for (const auto& range : ranges(block)) {
-            const int end = range.has_end_index() ? range.end_index()
-                                                  : range.begin_index() + 1;
-            for (int i = range.begin_index(); i < end; ++i) {
-              scratch.clear();
-              const auto& raw_bytes = proto.instruction(i).raw_bytes();
-              encoder.Append(address, raw_bytes, &scratch);
-              address += raw_bytes.size();
+  const auto small_callee = [&](Address address, uint32_t word) {
+    if ((word & 0xFC000000) != 0x94000000) {  // BL
+      return small_function_at.end();
+    }
+    const int64_t offset =
+        static_cast<int64_t>((word & 0x03FFFFFF) ^ 0x02000000) - 0x02000000;
+    return small_function_at.find(address + 4 * offset);
+  };
+  const auto follow = [&](auto&& self, int index, int depth, Run* run) {
+    if (depth > kMaxDepth) {
+      run->gave_up = true;
+      return;
+    }
+    const SmallFunction& function = functions[index];
+    Address address = function.address;
+    for (const int block : function.flow_graph->basic_block_index()) {
+      for (const auto& range : ranges(block)) {
+        const int end = range.has_end_index() ? range.end_index()
+                                              : range.begin_index() + 1;
+        for (int i = range.begin_index(); i < end && !run->gave_up; ++i) {
+          const auto& raw_bytes = proto.instruction(i).raw_bytes();
+          const Address instruction_address = address;
+          address += raw_bytes.size();
+          if (raw_bytes.size() == 4) {
+            const auto callee =
+                small_callee(instruction_address, LastWordOf(raw_bytes));
+            if (callee != small_function_at.end()) {
+              self(self, callee->second, depth + 1, run);
+              continue;
+            }
+          } else {
+            // Not expected inside what a disassembler shows as one.
+            for (size_t offset = 0; offset + 4 <= raw_bytes.size();
+                 offset += 4) {
+              if (small_callee(instruction_address + offset,
+                               LastWordOf(raw_bytes.substr(0, offset + 4))) !=
+                  small_function_at.end()) {
+                run->gave_up = true;
+              }
             }
           }
-        }
-        (before == 0 ? effect.loads : effect.keeps) = encoder.page_registers();
-      }
-      // A register that ends up with what another one held is not kept.
-      for (uint32_t reg = 0; reg < 32; ++reg) {
-        if (encoder.page_register_sources()[reg] != reg) {
-          effect.keeps &= ~(uint32_t{1} << reg);
-        }
-      }
-      if (function.leaves) {
-        // What it jumps to does the rest: another small function, or code
-        // that keeps to the calling convention.
-        const auto rest = round == 0 || function.leaves_for == 0
-                              ? effects.end()
-                              : effects.find(function.leaves_for);
-        if (rest != effects.end()) {
-          const PageRegisterEffect& after = rest->second;
-          effect.loads = (effect.loads & after.keeps) | after.loads;
-          effect.keeps = (effect.keeps & after.keeps) | after.loads;
-        } else {
-          effect.loads &= ~kCallerSavedRegisters;
-          effect.keeps &= ~kCallerSavedRegisters;
+          run->words_left -= raw_bytes.size() / 4;
+          if (run->words_left < 0) {
+            run->gave_up = true;
+          }
+          scratch.clear();
+          run->encoder->Append(instruction_address, raw_bytes, &scratch);
         }
       }
-      next.emplace(function.address, effect);
     }
-    effects = std::move(next);
+    if (run->gave_up || !function.leaves) {
+      return;
+    }
+    // What it jumps to does the rest: another small function, or code that
+    // keeps to the calling convention.
+    const auto rest = function.leaves_for == 0
+                          ? small_function_at.end()
+                          : small_function_at.find(function.leaves_for);
+    if (rest != small_function_at.end()) {
+      self(self, rest->second, depth + 1, run);
+    } else {
+      run->encoder->EndCallerSavedRegisters();
+    }
+  };
+
+  effects.reserve(functions.size());
+  for (int index = 0; index < functions.size(); ++index) {
+    PageRegisterEffect effect;
+    effect.leaves_stack_alone = true;
+    bool gave_up = false;
+    for (const uint32_t before : {uint32_t{0}, ~uint32_t{0}}) {
+      encoder.set_page_registers(before);
+      Run run = {&encoder};
+      follow(follow, index, 0, &run);
+      gave_up |= run.gave_up;
+      (before == 0 ? effect.loads : effect.keeps) = encoder.page_registers();
+      effect.leaves_stack_alone &= encoder.stack_unchanged();
+    }
+    // A register that ends up with what another one held is not kept.
+    for (uint32_t reg = 0; reg < 32; ++reg) {
+      if (encoder.page_register_sources()[reg] != reg) {
+        effect.keeps &= ~(uint32_t{1} << reg);
+      }
+    }
+    if (gave_up) {
+      effect = PageRegisterEffect();
+    }
+    effects.emplace(functions[index].address, effect);
   }
   return effects;
 }

@@ -225,6 +225,75 @@ TEST(PositionIndependentEncoderTest, CopyOfAPageIsAPage) {
                 {Adrp(8, 1), kMovX19X8, Ldr(19, 19, 0x10), Ldr(0, 19, 0x18)})));
 }
 
+// A register that is saved on the stack and restored from there holds what it
+// held before, a page for example.
+TEST(PositionIndependentEncoderTest, SavedAndRestoredRegisterKeepsItsPage) {
+  constexpr uint32_t kPushX20X19 = 0xA9BF4FF4;  // STP X20, X19, [SP, #-16]!
+  constexpr uint32_t kPopX20X19 = 0xA8C14FF4;   // LDP X20, X19, [SP], #16
+  constexpr uint32_t kSubSp32 = 0xD10083FF;     // SUB SP, SP, #32
+  constexpr uint32_t kAddSp32 = 0x910083FF;     // ADD SP, SP, #32
+  constexpr uint32_t kStpX20X19Sp16 = 0xA9014FF4;  // STP X20, X19, [SP, #16]
+  constexpr uint32_t kLdpX20X19Sp16 = 0xA9414FF4;  // LDP X20, X19, [SP, #16]
+  constexpr uint32_t kLdpX20X19Sp0 = 0xA9404FF4;   // LDP X20, X19, [SP]
+  constexpr uint32_t kStrX20Sp16 = 0xF9000BF4;     // STR X20, [SP, #16]
+  constexpr uint32_t kLdrX20Sp16 = 0xF9400BF4;     // LDR X20, [SP, #16]
+  constexpr uint32_t kStrX0Sp16 = 0xF9000BE0;      // STR X0, [SP, #16]
+  constexpr uint32_t kStrW0Sp20 = 0xB90017E0;      // STR W0, [SP, #20]
+  constexpr uint32_t kMovX20X0 = 0xAA0003F4;       // MOV X20, X0
+  constexpr uint32_t kMovSpX29 = 0x910003BF;       // MOV SP, X29
+  constexpr uint32_t kBlr = 0xD63F0100;            // BLR X8
+  const auto same = [](std::initializer_list<uint32_t> between) {
+    std::vector<uint32_t> one = {Adrp(20, 1)};
+    one.insert(one.end(), between.begin(), between.end());
+    std::vector<uint32_t> other = one;
+    one.push_back(Ldr(0, 20, 0x10));
+    other.push_back(Ldr(0, 20, 0x18));
+    PositionIndependentEncoder encoder("ARM-64");
+    std::string encoded[2];
+    int i = 0;
+    for (const auto* words : {&one, &other}) {
+      encoder.Reset();
+      Address address = 0x1000;
+      for (const uint32_t word : *words) {
+        encoder.Append(address, Bytes(word), &encoded[i]);
+        address += 4;
+      }
+      ++i;
+    }
+    return encoded[0] == encoded[1];
+  };
+  // Pushed and popped, around a call, and with X20 used for something else
+  // in between.
+  EXPECT_TRUE(same({kPushX20X19, kBlr, kMovX20X0, kPopX20X19}));
+  EXPECT_TRUE(same({kSubSp32, kStpX20X19Sp16, kMovX20X0, kLdpX20X19Sp16,
+                    kAddSp32}));
+  EXPECT_TRUE(same({kSubSp32, kStrX20Sp16, kMovX20X0, kLdrX20Sp16, kAddSp32}));
+  // Without the restore it holds what was moved there.
+  EXPECT_FALSE(same({kPushX20X19, kMovX20X0}));
+  // Restored from another place.
+  EXPECT_FALSE(same({kSubSp32, kStpX20X19Sp16, kMovX20X0, kLdpX20X19Sp0}));
+  // The place was written in between, all of it or a part.
+  EXPECT_FALSE(same({kSubSp32, kStrX20Sp16, kStrX0Sp16, kLdrX20Sp16}));
+  EXPECT_FALSE(same({kSubSp32, kStrX20Sp16, kStrW0Sp20, kLdrX20Sp16}));
+  // The stack pointer went somewhere else, or up and down again: what was
+  // below it in between is not what was stored there.
+  EXPECT_FALSE(same({kSubSp32, kStrX20Sp16, kMovSpX29, kLdrX20Sp16}));
+  EXPECT_FALSE(same({kSubSp32, kStrX20Sp16, kAddSp32, kBlr, kSubSp32,
+                     kLdrX20Sp16}));
+  // The other register of the pair was not a page and is none afterwards.
+  PositionIndependentEncoder encoder("ARM-64");
+  std::string out;
+  Address address = 0x1000;
+  for (const uint32_t word : {Adrp(20, 1), kPushX20X19, kPopX20X19}) {
+    encoder.Append(address, Bytes(word), &out);
+    address += 4;
+  }
+  EXPECT_EQ(encoder.page_registers(), uint32_t{1} << 20);
+  EXPECT_TRUE(encoder.stack_unchanged());
+  encoder.Append(address, Bytes(kPushX20X19), &out);
+  EXPECT_FALSE(encoder.stack_unchanged());
+}
+
 // What stands in for an address is not something code does to the stack.
 TEST(PositionIndependentEncoderTest, AddressesAreNotStackAccesses) {
   constexpr uint32_t kLdrX0Sp = 0xF94003E0;  // LDR X0, [SP]
