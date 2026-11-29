@@ -260,5 +260,109 @@ TEST(FlowGraphFromProtoTest, ElidedInstructionStartingABasicBlockStays) {
   ExpectSameCode(*split, *whole);
 }
 
+// Several AArch64 functions, each a single basic block at its address.
+class LoadedBinary {
+ public:
+  explicit LoadedBinary(
+      std::initializer_list<std::pair<Address, std::vector<uint32_t>>>
+          functions) {
+    BinExport2 proto;
+    proto.mutable_meta_information()->set_architecture_name("ARM-64");
+    proto.add_mnemonic()->set_name("INSN");
+    for (const auto& [address, words] : functions) {
+      proto.mutable_call_graph()->add_vertex()->set_address(address);
+      auto* range = proto.add_basic_block()->add_instruction_index();
+      range->set_begin_index(proto.instruction_size());
+      Address instruction_address = address;
+      for (const uint32_t word : words) {
+        auto* proto_instruction = proto.add_instruction();
+        proto_instruction->set_address(instruction_address);
+        proto_instruction->set_mnemonic_index(0);
+        std::string raw_bytes;
+        for (int shift = 0; shift < 32; shift += 8) {
+          raw_bytes.push_back(static_cast<char>(word >> shift));
+        }
+        proto_instruction->set_raw_bytes(std::move(raw_bytes));
+        instruction_address += 4;
+      }
+      range->set_end_index(proto.instruction_size());
+      auto* proto_flow_graph = proto.add_flow_graph();
+      proto_flow_graph->add_basic_block_index(proto.basic_block_size() - 1);
+      proto_flow_graph->set_entry_basic_block_index(proto.basic_block_size() -
+                                                    1);
+    }
+    EXPECT_THAT(call_graph_.Read(proto, "test"), IsOk());
+    for (const auto& proto_flow_graph : proto.flow_graph()) {
+      auto flow_graph =
+          FlowGraph::FromProto(proto, proto_flow_graph, call_graph_, cache_);
+      EXPECT_THAT(flow_graph, IsOk());
+      flow_graphs_.push_back(std::move(*flow_graph));
+    }
+  }
+
+  const FlowGraph& at(Address address) const {
+    return *call_graph_.GetFlowGraph(call_graph_.GetVertex(address));
+  }
+
+ private:
+  Instruction::Cache cache_;
+  CallGraph call_graph_;
+  std::vector<std::unique_ptr<FlowGraph>> flow_graphs_;
+};
+
+uint32_t BlTo(Address from, Address to) {
+  return 0x94000000 | (((to - from) / 4) & 0x03FFFFFF);
+}
+uint32_t BTo(Address from, Address to) {
+  return 0x14000000 | (((to - from) / 4) & 0x03FFFFFF);
+}
+
+// An outliner moves instructions into a function of their own in one build
+// and leaves them in place, or cuts them differently, in the next.
+TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
+  constexpr uint32_t kAddX0 = 0x91004260;   // ADD X0, X19, #0x10
+  constexpr uint32_t kMovX1X20 = 0xAA1403E1;
+  // In place: add, mov, call, return.
+  LoadedBinary in_place({{0x1000, {kAddX0, kMovX1X20, BlTo(0x1008, 0x9000),
+                                   kRet}},
+                         {0x9000, {kRet}}});
+  // The add and the mov in a fragment that is called.
+  LoadedBinary called({{0x1000, {BlTo(0x1000, 0x5000), BlTo(0x1004, 0x9000),
+                                 kRet}},
+                       {0x5000, {kAddX0, kMovX1X20, kRet}},
+                       {0x9000, {kRet}}});
+  // The fragment also makes the call, by jumping to the callee, and the
+  // function jumps to the fragment.
+  LoadedBinary jumped({{0x1000, {BTo(0x1000, 0x5000)}},
+                       {0x5000, {kAddX0, kMovX1X20, BTo(0x5008, 0x9000)}},
+                       {0x9000, {kRet}}});
+  // A fragment that calls a fragment.
+  LoadedBinary nested({{0x1000, {BlTo(0x1000, 0x5000), BlTo(0x1004, 0x9000),
+                                 kRet}},
+                       {0x5000, {kAddX0, BTo(0x5004, 0x6000)}},
+                       {0x6000, {kMovX1X20, kRet}},
+                       {0x9000, {kRet}}});
+
+  const uint64_t expected = in_place.at(0x1000).GetHashWithInlinedCallees();
+  EXPECT_EQ(called.at(0x1000).GetHashWithInlinedCallees(), expected);
+  EXPECT_EQ(nested.at(0x1000).GetHashWithInlinedCallees(), expected);
+  EXPECT_NE(called.at(0x1000).GetHash(), in_place.at(0x1000).GetHash());
+
+  // The callee at 0x9000 only returns, so with it in place nothing is left
+  // of the call to it. Compare what jumps there with the same without it.
+  LoadedBinary without_call({{0x1000, {kAddX0, kMovX1X20, kRet}}});
+  EXPECT_EQ(jumped.at(0x1000).GetHashWithInlinedCallees(),
+            without_call.at(0x1000).GetHashWithInlinedCallees());
+  EXPECT_EQ(in_place.at(0x1000).GetHashWithInlinedCallees(),
+            without_call.at(0x1000).GetHashWithInlinedCallees());
+
+  // Other instructions in the fragment are other code.
+  LoadedBinary other({{0x1000, {BlTo(0x1000, 0x5000), BlTo(0x1004, 0x9000),
+                                kRet}},
+                      {0x5000, {kAddX0, kAddX0, kRet}},
+                      {0x9000, {kRet}}});
+  EXPECT_NE(other.at(0x1000).GetHashWithInlinedCallees(), expected);
+}
+
 }  // namespace
 }  // namespace security::bindiff

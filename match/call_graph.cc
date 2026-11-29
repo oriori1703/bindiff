@@ -589,6 +589,7 @@ MatchingSteps GetDefaultMatchingSteps() {
              new MatchingStepPrime(),
              new MatchingStepHash(),
              new MatchingStepHashWithCallees(),
+             new MatchingStepHashWithInlinedCallees(),
              new MatchingStepFunctionStringReferences(),
              new MatchingStepFunctionInstructionCount(),
              new MatchingStepSequence(),

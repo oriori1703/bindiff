@@ -71,4 +71,22 @@ bool MatchingStepHashWithCallees::FindFixedPoints(
       [](const FlowGraph&) { return uint64_t{0}; });
 }
 
+bool MatchingStepHashWithInlinedCallees::FindFixedPoints(
+    const FlowGraph* primary_parent, const FlowGraph* secondary_parent,
+    FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+    MatchingContext& context, MatchingSteps& matching_steps,
+    const MatchingStepsFlowGraph& default_steps) {
+  return FindFixedPointsInGroups(
+      primary_parent, secondary_parent, flow_graphs_1, flow_graphs_2, context,
+      matching_steps, default_steps,
+      [](const FlowGraph* graph) {
+        return IsHashCandidate(graph) && graph->HasPositionIndependentHash();
+      },
+      [](const FlowGraph& graph) {
+        return CombineHashWithRealName(graph,
+                                       graph.GetHashWithInlinedCallees());
+      },
+      [](const FlowGraph& graph) { return graph.GetHashWithMatchedCallees(); });
+}
+
 }  // namespace security::bindiff

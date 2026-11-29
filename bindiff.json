@@ -36,6 +36,10 @@
    "confidence": 1
   },
   {
+   "name": "function: hash matching (callees inlined)",
+   "confidence": 1
+  },
+  {
    "name": "function: edges flowgraph MD index",
    "confidence": 1
   },

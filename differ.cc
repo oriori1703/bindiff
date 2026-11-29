@@ -572,7 +572,10 @@ double GetSimilarityScore(const FlowGraph& flow_graph1,
   if (flow_graph1.HasPositionIndependentHash() &&
       flow_graph2.HasPositionIndependentHash() &&
       flow_graph1.GetBasicBlockCount() > 0 &&
-      flow_graph1.GetHash() == flow_graph2.GetHash()) {
+      (flow_graph1.GetHash() == flow_graph2.GetHash() ||
+       // Or the same once outlined instructions are back in place.
+       flow_graph1.GetHashWithInlinedCallees() ==
+           flow_graph2.GetHashWithInlinedCallees())) {
     return 1.0;
   }
 

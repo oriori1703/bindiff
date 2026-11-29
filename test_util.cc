@@ -43,6 +43,7 @@ void BinDiffEnvironment::SetUp() {
        std::initializer_list<std::pair<std::string, double>>{
            {"function: hash matching (with callees)", 1.0},
            {"function: hash matching", 1.0},
+           {"function: hash matching (callees inlined)", 1.0},
            {"function: edges flowgraph MD index", 1.0},
            {"function: edges callgraph MD index", 0.9},
            {"function: MD index matching (flowgraph MD index, top down)", 0.9},

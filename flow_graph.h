@@ -243,6 +243,15 @@ class FlowGraph {
     return GetHashWithCallees(kCalleeHashDepth);
   }
 
+  // Like GetHash(), but with every small callee that is a single run of
+  // instructions put in the place of the call to it, and likewise for those
+  // callees. An outliner moves such runs of instructions into functions of
+  // their own, and picks them anew for every build, so the same function
+  // calls other fragments from one build to the next, or has the instructions
+  // in place. With the fragments back in place it is the same bytes again.
+  // Only available with a position independent hash, GetHash() otherwise.
+  uint64_t GetHashWithInlinedCallees() const;
+
   // Like GetHash(), but also covers the callees as far as they are known at
   // this point of the matching: by its name if a callee has a real one, by the
   // function it has been matched with if it has been matched, and by its own
@@ -266,6 +275,19 @@ class FlowGraph {
   void MarkLoops();
   uint64_t GetHashWithCallees(int depth) const;
 
+  // A direct call or unconditional branch to another function.
+  struct Transfer {
+    uint32_t offset;  // Of the instruction in position_independent_bytes_
+    bool call;
+    Address target;
+  };
+  // Whether a call to this function can be replaced by its instructions.
+  bool IsInlineCandidate() const;
+  // Appends the position independent bytes with small callees put in place.
+  // With `as_callee` what ends the function is left out or adjusted, so that
+  // the result can stand in for a call to this function.
+  void AppendInlined(int depth, bool as_callee, std::string* out) const;
+
   Graph graph_;
   AddressToLevelMap level_for_call_;
   CallGraph* call_graph_ = nullptr;
@@ -285,6 +307,13 @@ class FlowGraph {
   CallTargets call_targets_;
   // Other functions this one branches to without calling them.
   CallTargets branch_targets_;
+  // The position independent bytes of all instructions, kept for
+  // GetHashWithInlinedCallees(), and where they call or leave for another
+  // function.
+  std::string position_independent_bytes_;
+  std::vector<Transfer> transfers_;
+  mutable uint64_t inlined_hash_ = 0;
+  mutable bool inlined_hash_valid_ = false;
   uint16_t num_loops_ = 0;
 };
 

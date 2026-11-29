@@ -57,6 +57,22 @@ class MatchingStepHashWithCallees : public MatchingStep {
                        const MatchingStepsFlowGraph& default_steps) override;
 };
 
+// Like MatchingStepHash, but on the bytes with small callees put in the place
+// of the calls to them, see FlowGraph::GetHashWithInlinedCallees(). This
+// matches functions that an outliner cut differently in the two binaries.
+class MatchingStepHashWithInlinedCallees : public MatchingStep {
+ public:
+  MatchingStepHashWithInlinedCallees()
+      : MatchingStep("function: hash matching (callees inlined)",
+                     "Function: Hash with Callees Inlined") {}
+
+  bool FindFixedPoints(const FlowGraph* primary_parent,
+                       const FlowGraph* secondary_parent,
+                       FlowGraphs& flow_graphs_1, FlowGraphs& flow_graphs_2,
+                       MatchingContext& context, MatchingSteps& matching_steps,
+                       const MatchingStepsFlowGraph& default_steps) override;
+};
+
 }  // namespace security::bindiff
 
 #endif  // MATCH_FUNCTION_HASH_H_

@@ -73,6 +73,8 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::Append(
                           static_cast<uint32_t>(bytes[3]) << 24;
     const Encoded encoded = AppendWord(address, word, out);
     result.branch_target = encoded.branch_target;
+    result.unconditional = encoded.unconditional;
+    result.call_target = encoded.call_target;
     all_elided &= encoded.kind == Kind::kElided;
     if (encoded.kind == Kind::kAddress) {
       result.kind = Kind::kAddress;
@@ -96,10 +98,13 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     result.kind = Kind::kElided;
   } else if ((word & 0x7C000000) == 0x14000000) {  // B, BL
     masked &= 0xFC000000;
+    const Address target = address + 4 * SignExtend(word & 0x03FFFFFF, 26);
     if (word & 0x80000000) {
       page_registers_ &= ~kCallerSavedRegisters;
+      result.call_target = target;
     } else {
-      result.branch_target = address + 4 * SignExtend(word & 0x03FFFFFF, 26);
+      result.branch_target = target;
+      result.unconditional = true;
     }
   } else if ((word & 0xFF000010) == 0x54000000 ||  // B.cond
              (word & 0x7E000000) == 0x34000000) {  // CBZ, CBNZ

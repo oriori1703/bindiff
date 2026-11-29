@@ -54,6 +54,10 @@ class PositionIndependentEncoder {
     // The target, if the instruction branches directly to another address
     // without being a call.
     std::optional<Address> branch_target;
+    // Whether that branch is unconditional.
+    bool unconditional = false;
+    // The target, if the instruction calls an address directly.
+    std::optional<Address> call_target;
     Kind kind = Kind::kOther;
   };
 
