@@ -15,6 +15,7 @@
 #include "third_party/zynamics/bindiff/flow_graph.h"
 
 #include <algorithm>
+#include <map>
 #include <boost/graph/breadth_first_search.hpp>  // NOLINT
 #include <boost/graph/dominator_tree.hpp>        // NOLINT
 #include <boost/graph/filtered_graph.hpp>        // NOLINT
@@ -1465,8 +1466,8 @@ bool FlowGraph::IsInlineCandidate() const {
          (IsBranchRegister(last) && IsTailCallThroughRegister(raw_bytes_, 0));
 }
 
-void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
-                              std::string* out,
+void FlowGraph::AppendInlined(int depth, bool as_callee,
+                              InlineBudget* budget, std::string* out,
                               std::vector<BlockStart>* block_starts) const {
   const size_t start = out->size();
   auto block_start = block_starts_.begin();
@@ -1486,14 +1487,16 @@ void FlowGraph::AppendInlined(int depth, bool as_callee, size_t* budget,
     out->append(raw_bytes_, position, end - position);
   };
   for (const Transfer& transfer : transfers_) {
-    const FlowGraph* target = depth < kMaxInlineDepth
-                                  ? call_graph_->GetFlowGraph(transfer.target)
-                                  : nullptr;
-    if (target == nullptr || target == this || !target->IsInlineCandidate() ||
-        target->raw_bytes_.size() > *budget) {
+    const FlowGraph* target = call_graph_->GetFlowGraph(transfer.target);
+    if (target == nullptr || target == this || !target->IsInlineCandidate()) {
       continue;
     }
-    *budget -= target->raw_bytes_.size();
+    if (depth >= kMaxInlineDepth ||
+        target->raw_bytes_.size() > budget->bytes) {
+      budget->exceeded = true;
+      continue;
+    }
+    budget->bytes -= target->raw_bytes_.size();
     append_own(transfer.offset);
     position = transfer.offset + 4;
     // A return address kept in another register around the call is not kept
@@ -1534,8 +1537,9 @@ std::string FlowGraph::GetInlinedBytes() const {
   std::string inlined;
   inlined.reserve(raw_bytes_.size());
   std::vector<BlockStart> block_starts;
-  size_t budget = kMaxInlinedBytesPerFunction;
+  InlineBudget budget = {kMaxInlinedBytesPerFunction};
   AppendInlined(0, /*as_callee=*/false, &budget, &inlined, &block_starts);
+  inlined_complete_ = !budget.exceeded;
   // Make the bytes position independent only now. An address can be put
   // together across what used to be a call, its page loaded in a fragment
   // and the offset added in the function.
@@ -1564,6 +1568,57 @@ uint64_t FlowGraph::GetHashWithInlinedCallees() const {
     inlined_hash_valid_ = true;
   }
   return inlined_hash_;
+}
+
+std::vector<FlowGraph::FunctionReference> FlowGraph::GetFunctionReferences()
+    const {
+  // How often each function is called by what the disassembler found, is
+  // branched to, and is called or branched to by a single instruction that
+  // AppendInlined() replaces.
+  struct Counts {
+    int calls = 0;
+    int branches = 0;
+    int replaced_calls = 0;
+    int replaced_branches = 0;
+  };
+  std::map<Address, Counts> counts;
+  for (const Address target : call_targets_) {
+    ++counts[target].calls;
+  }
+  for (const Address target : branch_targets_) {
+    ++counts[target].branches;
+  }
+  for (const Transfer& transfer : transfers_) {
+    Counts& count = counts[transfer.target];
+    ++(transfer.call ? count.replaced_calls : count.replaced_branches);
+  }
+  std::vector<FunctionReference> references;
+  references.reserve(counts.size());
+  for (const auto& [target, count] : counts) {
+    if (target == entry_point_address_) {
+      continue;
+    }
+    // A branch out of a function may have been exported as a call of where
+    // it goes. Anything beyond the instructions that are replaced is a
+    // reference that stays one.
+    references.push_back(
+        {target, position_independent_ &&
+                     count.replaced_calls + count.replaced_branches > 0 &&
+                     count.branches == count.replaced_branches &&
+                     count.calls <= count.replaced_calls + count.branches});
+  }
+  return references;
+}
+
+bool FlowGraph::HasAllSmallCalleesInPlace() const {
+  if (!position_independent_) {
+    return false;
+  }
+  if (transfers_.empty()) {
+    return true;
+  }
+  GetHashWithInlinedCallees();
+  return inlined_complete_;
 }
 
 std::vector<uint32_t> FlowGraph::GetInlinedWords() const {

@@ -26,6 +26,7 @@
 #include "gtest/gtest.h"
 #include "third_party/absl/status/status_matchers.h"
 #include "third_party/zynamics/bindiff/call_graph.h"
+#include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/instruction.h"
 #include "third_party/zynamics/bindiff/match/call_graph.h"
@@ -366,6 +367,10 @@ class LoadedBinary {
     return *call_graph_.GetFlowGraph(call_graph_.GetVertex(address));
   }
 
+  FlowGraph* mutable_at(Address address) {
+    return call_graph_.GetFlowGraph(call_graph_.GetVertex(address));
+  }
+
   CallGraph& call_graph() { return call_graph_; }
 
   FlowGraphs flow_graphs() {
@@ -565,6 +570,98 @@ TEST(FlowGraphFromProtoTest, SmallCalleesCanEndPageRegisters) {
   // The fragment leaves X19 alone: still the page.
   EXPECT_EQ(build(kLdrX0X19, kMovX1X20).at(0x1000).GetHash(),
             build(kLdrX0X19Other, kMovX1X20).at(0x1000).GetHash());
+}
+
+// A fragment that only one binary has is no difference between the two if
+// the functions that use it are the same with it in place.
+TEST(FunctionsComparedInPlaceTest, FindsFragmentsOfIdenticalFunctions) {
+  constexpr uint32_t kAddX0 = 0x91004260;    // ADD X0, X19, #0x10
+  constexpr uint32_t kLdrX0X0 = 0xF9400000;  // LDR X0, [X0]
+  constexpr uint32_t kMovX0X1 = 0xAA0103E0;  // MOV X0, X1
+  const auto match = [](LoadedBinary& primary, Address address1,
+                        LoadedBinary& secondary, Address address2,
+                        FixedPoint* fixed_point) {
+    *fixed_point = FixedPoint(primary.mutable_at(address1),
+                              secondary.mutable_at(address2), "test");
+    primary.mutable_at(address1)->SetFixedPoint(fixed_point);
+    secondary.mutable_at(address2)->SetFixedPoint(fixed_point);
+  };
+  {
+    // One function has the instructions in a fragment, its counterpart in
+    // place. A fragment of the fragment is in place as well.
+    LoadedBinary primary(
+        {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+         {0x5000, {kLdrX0X0, BTo(0x5004, 0x6000)}},
+         {0x6000, {kMovX0X1, kRet}}});
+    LoadedBinary secondary({{0x1000, {kLdrX0X0, kMovX0X1, kAddX0, kRet}}});
+    FixedPoint callers;
+    match(primary, 0x1000, secondary, 0x1000, &callers);
+    const auto found = FindFunctionsComparedInPlace(primary.flow_graphs(),
+                                                    secondary.flow_graphs());
+    EXPECT_THAT(found.primary, ::testing::ElementsAre(0x5000, 0x6000));
+    EXPECT_THAT(found.secondary, ::testing::IsEmpty());
+  }
+  {
+    // Two fragments were matched although they are other code. The functions
+    // that use them are each the same as their counterpart.
+    LoadedBinary primary({{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+                          {0x2000, {kMovX0X1, kAddX0, kRet}},
+                          {0x5000, {kLdrX0X0, kRet}}});
+    LoadedBinary secondary({{0x1000, {kLdrX0X0, kAddX0, kRet}},
+                            {0x2000, {BlTo(0x2000, 0x5000), kAddX0, kRet}},
+                            {0x5000, {kMovX0X1, kRet}}});
+    FixedPoint first, second, fragments;
+    match(primary, 0x1000, secondary, 0x1000, &first);
+    match(primary, 0x2000, secondary, 0x2000, &second);
+    match(primary, 0x5000, secondary, 0x5000, &fragments);
+    const auto found = FindFunctionsComparedInPlace(primary.flow_graphs(),
+                                                    secondary.flow_graphs());
+    EXPECT_THAT(found.primary, ::testing::ElementsAre(0x5000));
+    EXPECT_THAT(found.secondary, ::testing::ElementsAre(0x5000));
+  }
+  {
+    // A second function that uses the fragment has no counterpart, a third
+    // has one with other code: the fragment is part of what is new.
+    for (const bool matched : {false, true}) {
+      LoadedBinary primary({{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+                            {0x2000, {BlTo(0x2000, 0x5000), kRet}},
+                            {0x5000, {kLdrX0X0, kRet}}});
+      LoadedBinary secondary({{0x1000, {kLdrX0X0, kAddX0, kRet}},
+                              {0x2000, {kMovX0X1, kRet}}});
+      FixedPoint first, second;
+      match(primary, 0x1000, secondary, 0x1000, &first);
+      if (matched) {
+        match(primary, 0x2000, secondary, 0x2000, &second);
+      }
+      const auto found = FindFunctionsComparedInPlace(
+          primary.flow_graphs(), secondary.flow_graphs());
+      EXPECT_THAT(found.primary, ::testing::IsEmpty()) << matched;
+      EXPECT_THAT(found.secondary, ::testing::IsEmpty()) << matched;
+    }
+  }
+  {
+    // A function that reaches the fragment with a conditional branch does
+    // not have it in place, and is the same as a counterpart that goes
+    // somewhere else. Nothing uses the other function at all.
+    constexpr uint32_t kCbzX0Far = 0xB4000000;  // CBZ X0, +0
+    const auto cbz = [](Address from, Address to) {
+      return kCbzX0Far | (((to - from) / 4) & 0x7FFFF) << 5;
+    };
+    LoadedBinary primary({{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+                          {0x2000, {cbz(0x2000, 0x5000), kRet}},
+                          {0x5000, {kLdrX0X0, kRet}},
+                          {0x7000, {kMovX0X1, kRet}}});
+    LoadedBinary secondary({{0x1000, {kLdrX0X0, kAddX0, kRet}},
+                            {0x2000, {cbz(0x2000, 0x6000), kRet}},
+                            {0x6000, {kAddX0, kRet}}});
+    FixedPoint first, second;
+    match(primary, 0x1000, secondary, 0x1000, &first);
+    match(primary, 0x2000, secondary, 0x2000, &second);
+    const auto found = FindFunctionsComparedInPlace(primary.flow_graphs(),
+                                                    secondary.flow_graphs());
+    EXPECT_THAT(found.primary, ::testing::IsEmpty());
+    EXPECT_THAT(found.secondary, ::testing::IsEmpty());
+  }
 }
 
 TEST(CodeSimilarityTest, CountsSharedWords) {

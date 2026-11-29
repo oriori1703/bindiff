@@ -22,8 +22,10 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "third_party/absl/base/nullability.h"
+#include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/container/flat_hash_set.h"
 #include "third_party/absl/log/check.h"
 #include "third_party/absl/memory/memory.h"
@@ -541,6 +543,101 @@ void GetCountsAndHistogram(const FlowGraphs& flow_graphs1,
 }
 
 // Flow graph similarity includes library functions.
+namespace {
+
+// Whether a function has a counterpart that is the same code once small
+// callees are in place.
+bool IsSameWithCalleesInPlace(const FlowGraph& flow_graph) {
+  const FixedPoint* fixed_point = flow_graph.GetFixedPoint();
+  if (fixed_point == nullptr) {
+    return false;
+  }
+  const FlowGraph& primary = *fixed_point->GetPrimary();
+  const FlowGraph& secondary = *fixed_point->GetSecondary();
+  return primary.HasPositionIndependentHash() &&
+         secondary.HasPositionIndependentHash() &&
+         primary.GetHashWithInlinedCallees() ==
+             secondary.GetHashWithInlinedCallees();
+}
+
+// Answers for the functions of one binary whether all their code is compared
+// in the functions that use them.
+class InPlaceFinder {
+ public:
+  explicit InPlaceFinder(const FlowGraphs& flow_graphs) {
+    for (const FlowGraph* flow_graph : flow_graphs) {
+      for (const auto& reference : flow_graph->GetFunctionReferences()) {
+        users_[reference.target].push_back({flow_graph, reference.in_place});
+      }
+    }
+  }
+
+  bool IsComparedInPlace(const FlowGraph* flow_graph) {
+    // Functions that only lead to each other lead nowhere: while this one is
+    // being looked at, the answer is no.
+    const auto [state, is_new] = states_.try_emplace(flow_graph, false);
+    if (!is_new) {
+      return state->second;
+    }
+    const auto users = users_.find(flow_graph->GetEntryPointAddress());
+    if (users == users_.end() || !flow_graph->IsInlineCandidate()) {
+      return false;
+    }
+    for (const User& user : users->second) {
+      // The user has this function in place and is the same as its
+      // counterpart, or is itself in place wherever it is used.
+      if (!user.in_place || !user.flow_graph->HasAllSmallCalleesInPlace() ||
+          !(IsSameWithCalleesInPlace(*user.flow_graph) ||
+            IsComparedInPlace(user.flow_graph))) {
+        return false;
+      }
+    }
+    states_[flow_graph] = true;
+    return true;
+  }
+
+ private:
+  struct User {
+    const FlowGraph* flow_graph;
+    bool in_place;
+  };
+  absl::flat_hash_map<Address, std::vector<User>> users_;
+  absl::flat_hash_map<const FlowGraph*, bool> states_;
+};
+
+}  // namespace
+
+FunctionsComparedInPlace FindFunctionsComparedInPlace(
+    const FlowGraphs& flow_graphs1, const FlowGraphs& flow_graphs2) {
+  FunctionsComparedInPlace result;
+  InPlaceFinder finder1(flow_graphs1);
+  InPlaceFinder finder2(flow_graphs2);
+  for (const FlowGraph* flow_graph : flow_graphs1) {
+    const FixedPoint* fixed_point = flow_graph->GetFixedPoint();
+    if ((fixed_point != nullptr && fixed_point->GetSimilarity() >= 1.0) ||
+        IsSameWithCalleesInPlace(*flow_graph) ||
+        !finder1.IsComparedInPlace(flow_graph)) {
+      continue;
+    }
+    if (fixed_point == nullptr) {
+      result.primary.push_back(flow_graph->GetEntryPointAddress());
+    } else if (finder2.IsComparedInPlace(fixed_point->GetSecondary())) {
+      result.primary.push_back(flow_graph->GetEntryPointAddress());
+      result.secondary.push_back(
+          fixed_point->GetSecondary()->GetEntryPointAddress());
+    }
+  }
+  for (const FlowGraph* flow_graph : flow_graphs2) {
+    if (flow_graph->GetFixedPoint() == nullptr &&
+        finder2.IsComparedInPlace(flow_graph)) {
+      result.secondary.push_back(flow_graph->GetEntryPointAddress());
+    }
+  }
+  std::sort(result.primary.begin(), result.primary.end());
+  std::sort(result.secondary.begin(), result.secondary.end());
+  return result;
+}
+
 double GetSimilarityScore(const FlowGraph& flow_graph1,
                           const FlowGraph& flow_graph2,
                           const Histogram& histogram, const Counts& counts) {

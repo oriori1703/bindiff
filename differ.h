@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 #include "third_party/absl/base/nullability.h"
 #include "third_party/absl/container/btree_map.h"
@@ -57,6 +58,25 @@ class ScopedCleanup {
 };
 
 void DeleteFlowGraphs(FlowGraphs* absl_nullable flow_graphs);
+
+// Functions that are no difference between the two binaries although they
+// have no counterpart, or one with other code: small functions that are a
+// single run of instructions, where every function that calls or jumps to
+// one is the same as its own counterpart once the instructions are put in
+// the place of the call, see FlowGraph::GetHashWithInlinedCallees(). An
+// outliner makes such functions out of instructions that several functions
+// share, and picks them anew for every build. All code of such a function is
+// then in both binaries, in the same places, and only how it was cut into
+// functions differs.
+//
+// For a matched pair, both functions are listed, and only if this holds for
+// both and their similarity is below 1. Call after Diff().
+struct FunctionsComparedInPlace {
+  std::vector<Address> primary;
+  std::vector<Address> secondary;
+};
+FunctionsComparedInPlace FindFunctionsComparedInPlace(
+    const FlowGraphs& flow_graphs1, const FlowGraphs& flow_graphs2);
 
 // Removes all fixed point assignments from flow graphs so they can be used
 // again for a different comparison.

@@ -227,6 +227,8 @@ absl::Status DatabaseWriter::DeleteFromTempDatabase(Address primary,
 }
 
 absl::Status DatabaseWriter::PrepareDatabase() {
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("DROP TABLE IF EXISTS inlinedfunction"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS metadata"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS file"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS instruction"));
@@ -315,6 +317,36 @@ absl::Status DatabaseWriter::PrepareDatabase() {
                         "address2 BIGINT,"
                         "FOREIGN KEY(basicblockid) REFERENCES basicblock(id)"
                         ")"));
+  // Functions that are no difference between the two files although they
+  // are unmatched or matched with other code, see
+  // FindFunctionsComparedInPlace().
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("CREATE TABLE inlinedfunction ("
+                        "file INT,"
+                        "address BIGINT,"
+                        "UNIQUE(file, address),"
+                        "FOREIGN KEY(file) REFERENCES file(id)"
+                        ")"));
+  return absl::OkStatus();
+}
+
+absl::Status DatabaseWriter::WriteFunctionsComparedInPlace(
+    const FlowGraphs& flow_graphs1, const FlowGraphs& flow_graphs2) {
+  const FunctionsComparedInPlace functions =
+      FindFunctionsComparedInPlace(flow_graphs1, flow_graphs2);
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement statement,
+      database_.Statement(
+          "INSERT INTO inlinedfunction VALUES (:file,:address)"));
+  int file = 1;
+  for (const auto* addresses : {&functions.primary, &functions.secondary}) {
+    for (const Address address : *addresses) {
+      ABSL_RETURN_IF_ERROR(
+          statement.BindInt(file).BindInt64(address).Execute());
+      statement.Reset();
+    }
+    ++file;
+  }
   return absl::OkStatus();
 }
 
@@ -572,6 +604,8 @@ absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
                                            fixed_points));
         ABSL_RETURN_IF_ERROR(WriteAlgorithms());
         ABSL_RETURN_IF_ERROR(WriteMatches(fixed_points));
+        ABSL_RETURN_IF_ERROR(
+            WriteFunctionsComparedInPlace(flow_graphs1, flow_graphs2));
         return absl::OkStatus();
       }();
       !status.ok()) {

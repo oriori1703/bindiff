@@ -252,6 +252,25 @@ class FlowGraph {
   // Only available with a position independent hash, GetHash() otherwise.
   uint64_t GetHashWithInlinedCallees() const;
 
+  // Whether a call to this function can be replaced by its instructions, as
+  // GetHashWithInlinedCallees() does: a single run of a few instructions.
+  bool IsInlineCandidate() const;
+
+  // Another function that this one calls or branches to.
+  struct FunctionReference {
+    Address target;
+    // Whether GetHashWithInlinedCallees() has the instructions of the target
+    // in the place of every call and branch to it, given that the target is
+    // small enough and that HasAllSmallCalleesInPlace(). It never does for a
+    // conditional branch.
+    bool in_place;
+  };
+  std::vector<FunctionReference> GetFunctionReferences() const;
+
+  // False if GetHashWithInlinedCallees() left a small callee where it is
+  // because there were too many of them.
+  bool HasAllSmallCalleesInPlace() const;
+
   // The words of the bytes that GetHashWithInlinedCallees() is the hash of,
   // sorted, for telling how much two functions have in common. Empty without
   // a position independent hash.
@@ -294,14 +313,17 @@ class FlowGraph {
     bool call;
     Address target;
   };
-  // Whether a call to this function can be replaced by its instructions.
-  bool IsInlineCandidate() const;
+  // How many more bytes may be added by putting callees in place, and
+  // whether one was left where it is because that or the depth ran out.
+  struct InlineBudget {
+    size_t bytes;
+    bool exceeded = false;
+  };
   // Appends the instruction bytes with small callees put in place. With
   // `as_callee` what ends the function is left out or adjusted, so that the
-  // result can stand in for a call to this function. `budget` is how many
-  // more bytes may be added by putting callees in place. `block_starts`, if
+  // result can stand in for a call to this function. `block_starts`, if
   // given, receives where in `out` the basic blocks of this function start.
-  void AppendInlined(int depth, bool as_callee, size_t* budget,
+  void AppendInlined(int depth, bool as_callee, InlineBudget* budget,
                      std::string* out,
                      std::vector<BlockStart>* block_starts) const;
 
@@ -334,6 +356,8 @@ class FlowGraph {
   std::vector<Transfer> transfers_;
   mutable uint64_t inlined_hash_ = 0;
   mutable bool inlined_hash_valid_ = false;
+  // Whether inlined_hash_ covers every small callee, see InlineBudget.
+  mutable bool inlined_complete_ = false;
   uint16_t num_loops_ = 0;
 };
 
