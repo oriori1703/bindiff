@@ -333,6 +333,7 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   flow_graph->position_independent_ = encoder.position_independent();
   std::vector<Address> direct_branches;
   std::vector<Transfer> transfers;
+  std::string function_raw_bytes;
   // Indices into the instructions of those that only exist in one of the
   // linker's encodings of an address computation.
   std::vector<uint32_t> elided_instructions;
@@ -394,16 +395,17 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
         if (encoded.branch_target) {
           direct_branches.push_back(*encoded.branch_target);
         }
-        if (encoded.call_target ||
-            (encoded.branch_target && encoded.unconditional)) {
-          // Neither a call nor a branch is elided, so its bytes are the last
-          // four.
+        if (proto_instruction.raw_bytes().size() == 4 &&
+            (encoded.call_target ||
+             (encoded.branch_target && encoded.unconditional))) {
           transfers.push_back(
-              {static_cast<uint32_t>(function_bytes.size() +
-                                     basic_block_bytes.size() - 4),
+              {static_cast<uint32_t>(function_raw_bytes.size()),
                encoded.call_target.has_value(),
                encoded.call_target ? *encoded.call_target
                                    : *encoded.branch_target});
+        }
+        if (flow_graph->position_independent_) {
+          function_raw_bytes += proto_instruction.raw_bytes();
         }
         using Kind = PositionIndependentEncoder::Kind;
         if (encoded.kind == Kind::kElided) {
@@ -472,7 +474,7 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
       }
     }
     flow_graph->transfers_.shrink_to_fit();
-    flow_graph->position_independent_bytes_ = function_bytes;
+    flow_graph->raw_bytes_ = std::move(function_raw_bytes);
   }
 
   for (const Address target : direct_branches) {
@@ -903,8 +905,6 @@ constexpr size_t kMaxInlinedBytes = 4 * 24;
 constexpr int kMaxInlineDepth = 4;
 
 constexpr uint32_t kReturn = 0xD65F03C0;
-constexpr uint32_t kBranch = 0x14000000;
-constexpr uint32_t kCall = 0x94000000;
 
 uint32_t LastWord(const std::string& bytes) {
   if (bytes.size() < 4) {
@@ -916,20 +916,21 @@ uint32_t LastWord(const std::string& bytes) {
          static_cast<uint32_t>(last[3]) << 24;
 }
 
+bool IsBranch(uint32_t word) { return (word & 0xFC000000) == 0x14000000; }
+
 }  // namespace
 
 bool FlowGraph::IsInlineCandidate() const {
-  if (GetBasicBlockCount() != 1 ||
-      position_independent_bytes_.size() > kMaxInlinedBytes) {
+  if (GetBasicBlockCount() != 1 || raw_bytes_.size() > kMaxInlinedBytes ||
+      raw_bytes_.size() % 4 != 0) {
     return false;
   }
-  const uint32_t last = LastWord(position_independent_bytes_);
-  return last == kReturn || last == kBranch;
+  const uint32_t last = LastWord(raw_bytes_);
+  return last == kReturn || IsBranch(last);
 }
 
 void FlowGraph::AppendInlined(int depth, bool as_callee,
                               std::string* out) const {
-  const std::string& bytes = position_independent_bytes_;
   const size_t start = out->size();
   size_t position = 0;
   for (const Transfer& transfer : transfers_) {
@@ -939,34 +940,45 @@ void FlowGraph::AppendInlined(int depth, bool as_callee,
     if (target == nullptr || target == this || !target->IsInlineCandidate()) {
       continue;
     }
-    out->append(bytes, position, transfer.offset - position);
+    out->append(raw_bytes_, position, transfer.offset - position);
     // In place of a call the callee without its return, in place of a branch
     // all of it.
     target->AppendInlined(depth + 1, /*as_callee=*/transfer.call, out);
     position = transfer.offset + 4;
   }
-  out->append(bytes, position, std::string::npos);
+  out->append(raw_bytes_, position, std::string::npos);
 
   if (as_callee && out->size() >= start + 4) {
     const uint32_t last = LastWord(*out);
     if (last == kReturn) {
       out->resize(out->size() - 4);
-    } else if (last == kBranch) {
+    } else if (IsBranch(last)) {
       // Leaving for another function and returning from there to the caller
-      // is a call of that function.
-      (*out)[out->size() - 1] = static_cast<char>(kCall >> 24);
+      // is a call of that function: turn the B into a BL.
+      (*out)[out->size() - 1] |= static_cast<char>(0x80);
     }
   }
 }
 
 uint64_t FlowGraph::GetHashWithInlinedCallees() const {
-  if (!position_independent_ || position_independent_bytes_.empty()) {
+  if (!position_independent_ || raw_bytes_.empty() ||
+      raw_bytes_.size() % 4 != 0) {
     return byte_hash_;
   }
   if (!inlined_hash_valid_) {
+    std::string inlined;
+    inlined.reserve(raw_bytes_.size());
+    AppendInlined(0, /*as_callee=*/false, &inlined);
+    // Make the bytes position independent only now. An address can be put
+    // together across what used to be a call, its page loaded in a fragment
+    // and the offset added in the function.
+    PositionIndependentEncoder encoder("aarch64");
     std::string bytes;
-    bytes.reserve(position_independent_bytes_.size());
-    AppendInlined(0, /*as_callee=*/false, &bytes);
+    bytes.reserve(inlined.size());
+    for (size_t i = 0; i + 4 <= inlined.size(); i += 4) {
+      encoder.Append(/*address=*/0, absl::string_view(inlined).substr(i, 4),
+                     &bytes);
+    }
     inlined_hash_ = GetStableHash(bytes);
     inlined_hash_valid_ = true;
   }

@@ -277,15 +277,15 @@ class FlowGraph {
 
   // A direct call or unconditional branch to another function.
   struct Transfer {
-    uint32_t offset;  // Of the instruction in position_independent_bytes_
+    uint32_t offset;  // Of the instruction in raw_bytes_
     bool call;
     Address target;
   };
   // Whether a call to this function can be replaced by its instructions.
   bool IsInlineCandidate() const;
-  // Appends the position independent bytes with small callees put in place.
-  // With `as_callee` what ends the function is left out or adjusted, so that
-  // the result can stand in for a call to this function.
+  // Appends the instruction bytes with small callees put in place. With
+  // `as_callee` what ends the function is left out or adjusted, so that the
+  // result can stand in for a call to this function.
   void AppendInlined(int depth, bool as_callee, std::string* out) const;
 
   Graph graph_;
@@ -307,10 +307,10 @@ class FlowGraph {
   CallTargets call_targets_;
   // Other functions this one branches to without calling them.
   CallTargets branch_targets_;
-  // The position independent bytes of all instructions, kept for
-  // GetHashWithInlinedCallees(), and where they call or leave for another
-  // function.
-  std::string position_independent_bytes_;
+  // The bytes of all instructions as they are in the binary, kept for
+  // GetHashWithInlinedCallees() where the hash is position independent, and
+  // where they call or leave for another function.
+  std::string raw_bytes_;
   std::vector<Transfer> transfers_;
   mutable uint64_t inlined_hash_ = 0;
   mutable bool inlined_hash_valid_ = false;

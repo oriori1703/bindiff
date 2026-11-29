@@ -356,6 +356,18 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
   EXPECT_EQ(in_place.at(0x1000).GetHashWithInlinedCallees(),
             without_call.at(0x1000).GetHashWithInlinedCallees());
 
+  // An address whose page is loaded in a fragment and completed in the
+  // function is still an address, wherever it points.
+  LoadedBinary split_address(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX8X8, kRet}},
+       {0x5000, {kAdrpX8, kRet}}});
+  LoadedBinary whole_address(
+      {{0x1000, {kAdrpX8 | 0x60000000, kAddX8X8 ^ (0x7 << 10), kRet}}});
+  EXPECT_EQ(split_address.at(0x1000).GetHashWithInlinedCallees(),
+            whole_address.at(0x1000).GetHashWithInlinedCallees());
+  EXPECT_NE(split_address.at(0x1000).GetHash(),
+            whole_address.at(0x1000).GetHash());
+
   // Other instructions in the fragment are other code.
   LoadedBinary other({{0x1000, {BlTo(0x1000, 0x5000), BlTo(0x1004, 0x9000),
                                 kRet}},
