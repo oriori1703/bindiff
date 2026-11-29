@@ -22,6 +22,8 @@
 #include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/flow_graph.h"
+#include "third_party/zynamics/bindiff/match/call_graph.h"
+#include "third_party/zynamics/bindiff/match/function_hash.h"
 #include "third_party/zynamics/bindiff/statistics.h"
 
 namespace security::bindiff {
@@ -69,6 +71,29 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
     // already a fixed point
     return std::make_pair(fixed_points_.end(), false);
   }
+  if (!same_code_counted_) {
+    CountSameCode();
+  }
+  uint64_t primary_key = 0;
+  uint64_t secondary_key = 0;
+  const bool has_primary_key = SameCodeKey(*primary, &primary_key);
+  const bool has_secondary_key = SameCodeKey(*secondary, &secondary_key);
+  if (step_name != MatchingStep::kFunctionManualName &&
+      !(has_primary_key && has_secondary_key &&
+        primary_key == secondary_key)) {
+    if (has_primary_key) {
+      if (const auto found = unmatched_same_code_secondary_.find(primary_key);
+          found != unmatched_same_code_secondary_.end() && found->second > 0) {
+        return std::make_pair(fixed_points_.end(), false);
+      }
+    }
+    if (has_secondary_key) {
+      if (const auto found = unmatched_same_code_primary_.find(secondary_key);
+          found != unmatched_same_code_primary_.end() && found->second > 0) {
+        return std::make_pair(fixed_points_.end(), false);
+      }
+    }
+  }
   auto insert_position =
       fixed_points_.insert(FixedPoint(primary, secondary, step_name));
   if (!insert_position.second) {
@@ -83,7 +108,37 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
   CHECK(new_fixed_points_.insert(new_fixed_point).second);
   primary->SetFixedPoint(new_fixed_point);
   secondary->SetFixedPoint(new_fixed_point);
+  if (has_primary_key) {
+    --unmatched_same_code_primary_[primary_key];
+  }
+  if (has_secondary_key) {
+    --unmatched_same_code_secondary_[secondary_key];
+  }
   return insert_position;
+}
+
+bool MatchingContext::SameCodeKey(const FlowGraph& flow_graph, uint64_t* key) {
+  if (!flow_graph.HasPositionIndependentHash() ||
+      flow_graph.GetBasicBlockCount() == 0) {
+    return false;
+  }
+  *key = CombineHashWithRealName(flow_graph, flow_graph.GetHash());
+  return true;
+}
+
+void MatchingContext::CountSameCode() {
+  same_code_counted_ = true;
+  uint64_t key = 0;
+  for (const FlowGraph* flow_graph : primary_flow_graphs_) {
+    if (!flow_graph->GetFixedPoint() && SameCodeKey(*flow_graph, &key)) {
+      ++unmatched_same_code_primary_[key];
+    }
+  }
+  for (const FlowGraph* flow_graph : secondary_flow_graphs_) {
+    if (!flow_graph->GetFixedPoint() && SameCodeKey(*flow_graph, &key)) {
+      ++unmatched_same_code_secondary_[key];
+    }
+  }
 }
 
 }  // namespace security::bindiff

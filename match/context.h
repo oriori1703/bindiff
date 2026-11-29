@@ -71,6 +71,11 @@ class MatchingContext {
   // New fixed points discovered since the last matching step.
   FixedPointRefs new_fixed_points_;
 
+  // Adds a match. Returns false in the second element if either function is
+  // matched already, or if the two differ in their code while one of them
+  // still has an unmatched function with the same code on the other side. A
+  // function is not given away to different code as long as the same code is
+  // there to be had. Manual matches are exempt.
   std::pair<FixedPoints::iterator, bool> AddFixedPoint(
       FlowGraph* primary, FlowGraph* secondary, const std::string& step_name);
 
@@ -111,6 +116,16 @@ class MatchingContext {
   }
 
  private:
+  // The number of unmatched functions per code, see
+  // CombineHashWithRealName(), for the primary and the secondary side. Only
+  // functions with a position independent hash are counted.
+  using SameCodeCounts = absl::flat_hash_map<uint64_t, uint32_t>;
+  static bool SameCodeKey(const FlowGraph& flow_graph, uint64_t* key);
+  void CountSameCode();
+
+  bool same_code_counted_ = false;
+  SameCodeCounts unmatched_same_code_primary_;
+  SameCodeCounts unmatched_same_code_secondary_;
   using FixedPointByAddress = absl::flat_hash_map<Address, FixedPoint*>;
   using FeaturesDestructor = void (*)(void*);
 

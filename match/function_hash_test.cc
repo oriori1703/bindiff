@@ -16,6 +16,7 @@
 
 #include <map>
 #include <memory>
+#include <string>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -217,6 +218,60 @@ TEST_F(FunctionHashTest, CalleeHashCoversIndirectCallees) {
               IsEmpty());
   EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
               ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
+}
+
+// A function is not matched to different code while the same code is still
+// unmatched on the other side.
+TEST_F(FunctionHashTest, SameCodeIsNotGivenAwayToDifferentCode) {
+  auto primary = DiffBinaryBuilder()
+                     .AddFunctions({MakeFunction(0x1000, "a", 7),
+                                    MakeFunction(0x2000, "b", 9)})
+                     .Build(cache_);
+  auto secondary = DiffBinaryBuilder()
+                       .AddFunctions({MakeFunction(0x5000, "x", 8),
+                                      MakeFunction(0x6000, "a", 7)})
+                       .Build(cache_);
+  FixedPoints fixed_points;
+  MatchingContext context(primary->call_graph, secondary->call_graph,
+                          primary->flow_graphs, secondary->flow_graphs,
+                          fixed_points);
+  const auto flow_graph = [](DiffBinary& binary, Address address) {
+    return binary.call_graph.GetFlowGraph(
+        binary.call_graph.GetVertex(address));
+  };
+  const std::string weak_step = "function: address sequence";
+
+  // 0x1000 has its code at 0x6000, and 0x6000 has its code at 0x1000.
+  EXPECT_FALSE(context
+                   .AddFixedPoint(flow_graph(*primary, 0x1000),
+                                  flow_graph(*secondary, 0x5000), weak_step)
+                   .second);
+  EXPECT_FALSE(context
+                   .AddFixedPoint(flow_graph(*primary, 0x2000),
+                                  flow_graph(*secondary, 0x6000), weak_step)
+                   .second);
+  // A match made by hand goes through regardless.
+  FixedPoints manual_fixed_points;
+  MatchingContext manual_context(primary->call_graph, secondary->call_graph,
+                                 primary->flow_graphs, secondary->flow_graphs,
+                                 manual_fixed_points);
+  EXPECT_TRUE(manual_context
+                  .AddFixedPoint(flow_graph(*primary, 0x1000),
+                                 flow_graph(*secondary, 0x5000),
+                                 MatchingStep::kFunctionManualName)
+                  .second);
+  flow_graph(*primary, 0x1000)->ResetMatches();
+  flow_graph(*secondary, 0x5000)->ResetMatches();
+
+  // Once the same code is matched, what is left can go to different code.
+  EXPECT_TRUE(context
+                  .AddFixedPoint(flow_graph(*primary, 0x1000),
+                                 flow_graph(*secondary, 0x6000), weak_step)
+                  .second);
+  EXPECT_TRUE(context
+                  .AddFixedPoint(flow_graph(*primary, 0x2000),
+                                 flow_graph(*secondary, 0x5000), weak_step)
+                  .second);
 }
 
 // The same code scores 1.0 even where its basic blocks could not be matched to
