@@ -207,6 +207,89 @@ int GetInternalCommentOperandNum(int operand_num, Comment::Type type,
   return operand_num;
 }
 
+// Joins a basic block with the one before it if control can only pass from the
+// one to the other: the earlier block's single way out is an unconditional
+// edge to the later block, and nothing else in this function leads there.
+//
+// BinExport ends a basic block wherever any function of the binary branches
+// to, so where the blocks of a function end depends on what other functions
+// do. Two builds then cut the same, unchanged function into different basic
+// blocks. `vertices`, `addresses` and `bytes` are per basic block, in address
+// order. `edges` holds indices into them.
+template <typename VertexInfoT, typename EdgeDescriptorT, typename EdgeInfoT>
+void MergeFallThroughBasicBlocks(size_t entry_vertex,
+                                 std::vector<VertexInfoT>* vertices,
+                                 std::vector<Address>* addresses,
+                                 std::vector<std::string>* bytes,
+                                 std::vector<EdgeDescriptorT>* edges,
+                                 std::vector<EdgeInfoT>* edge_properties) {
+  const size_t num_vertices = vertices->size();
+  if (num_vertices < 2) {
+    return;
+  }
+  std::vector<uint32_t> in_degree(num_vertices, 0);
+  std::vector<uint32_t> out_degree(num_vertices, 0);
+  for (const auto& [source, target] : *edges) {
+    ++out_degree[source];
+    ++in_degree[target];
+  }
+  // The index of the edge that joins a basic block to the one before it.
+  constexpr size_t kNoEdge = std::numeric_limits<size_t>::max();
+  std::vector<size_t> joining_edge(num_vertices, kNoEdge);
+  bool any = false;
+  for (size_t i = 0; i < edges->size(); ++i) {
+    const auto [source, target] = (*edges)[i];
+    if (target == source + 1 && target != entry_vertex &&
+        out_degree[source] == 1 && in_degree[target] == 1 &&
+        (*edge_properties)[i].flags_ == FlowGraph::EDGE_UNCONDITIONAL) {
+      joining_edge[target] = i;
+      any = true;
+    }
+  }
+  if (!any) {
+    return;
+  }
+
+  std::vector<size_t> merged_index(num_vertices);
+  size_t num_merged = 0;
+  for (size_t vertex = 0; vertex < num_vertices; ++vertex) {
+    if (joining_edge[vertex] == kNoEdge) {
+      merged_index[vertex] = num_merged;
+      (*vertices)[num_merged] = (*vertices)[vertex];
+      (*addresses)[num_merged] = (*addresses)[vertex];
+      if (num_merged != vertex) {
+        (*bytes)[num_merged] = std::move((*bytes)[vertex]);
+      }
+      ++num_merged;
+      continue;
+    }
+    const size_t head = num_merged - 1;
+    merged_index[vertex] = head;
+    auto& head_info = (*vertices)[head];
+    const auto& info = (*vertices)[vertex];
+    head_info.prime_ += info.prime_;
+    head_info.call_target_start_ =
+        std::min(head_info.call_target_start_, info.call_target_start_);
+    (*bytes)[head] += (*bytes)[vertex];
+  }
+  vertices->resize(num_merged);
+  addresses->resize(num_merged);
+  bytes->resize(num_merged);
+
+  size_t num_edges = 0;
+  for (size_t i = 0; i < edges->size(); ++i) {
+    const auto [source, target] = (*edges)[i];
+    if (joining_edge[target] == i) {
+      continue;
+    }
+    (*edges)[num_edges] = {merged_index[source], merged_index[target]};
+    (*edge_properties)[num_edges] = (*edge_properties)[i];
+    ++num_edges;
+  }
+  edges->resize(num_edges);
+  edge_properties->resize(num_edges);
+}
+
 // instruction_cache needs to be passed in because otherwise flow graphs
 // wouldn't be thread safe. The cache has to be a thread local object.
 absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
@@ -243,16 +326,20 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   static const uint32_t kElidedPrime = bindiff::GetPrime("NOP");
   flow_graph->position_independent_ = encoder.position_independent();
   std::vector<Address> direct_branches;
+  // Indices into the instructions of those that only exist in one of the
+  // linker's encodings of an address computation.
+  std::vector<uint32_t> elided_instructions;
   std::vector<VertexInfo> temp_vertices(
       proto_flow_graph.basic_block_index_size());
   std::vector<Address> temp_addresses(temp_vertices.size());
+  std::vector<std::string> temp_bytes(temp_vertices.size());
   auto& comments = call_graph.comments();
   for (int basic_block_index = 0;
        basic_block_index < proto_flow_graph.basic_block_index_size();
        ++basic_block_index) {
     const BinExport2::BasicBlock& proto_basic_block(proto.basic_block(
         proto_flow_graph.basic_block_index(basic_block_index)));
-    std::string basic_block_bytes;
+    std::string& basic_block_bytes = temp_bytes[basic_block_index];
 
     VertexInfo& vertex_info(temp_vertices[basic_block_index]);
     vertex_info.instruction_start_ = flow_graph->instructions_.size();
@@ -299,22 +386,17 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
           direct_branches.push_back(*encoded.branch_target);
         }
         using Kind = PositionIndependentEncoder::Kind;
-        // An instruction that only exists in one of the linker's encodings of
-        // an address computation would make unchanged code look changed, so
-        // it is left out. The first instruction of a basic block stays, as it
-        // gives the basic block its address.
-        const bool first_of_basic_block =
-            flow_graph->instructions_.size() == vertex_info.instruction_start_;
-        if (encoded.kind != Kind::kElided || first_of_basic_block) {
-          const uint32_t instruction_prime =
-              encoded.kind == Kind::kAddress  ? kAddressPrime
-              : encoded.kind == Kind::kElided ? kElidedPrime
-                                              : bindiff::GetPrime(mnemonic);
-          vertex_info.prime_ += instruction_prime;
-          flow_graph->instructions_.emplace_back(&instruction_cache,
-                                                 instruction_address, mnemonic,
-                                                 instruction_prime);
+        if (encoded.kind == Kind::kElided) {
+          elided_instructions.push_back(flow_graph->instructions_.size());
         }
+        const uint32_t instruction_prime =
+            encoded.kind == Kind::kAddress  ? kAddressPrime
+            : encoded.kind == Kind::kElided ? kElidedPrime
+                                            : bindiff::GetPrime(mnemonic);
+        vertex_info.prime_ += instruction_prime;
+        flow_graph->instructions_.emplace_back(&instruction_cache,
+                                               instruction_address, mnemonic,
+                                               instruction_prime);
 
         if (proto_instruction.call_target_size() > 0 &&
             vertex_info.call_target_start_ ==
@@ -346,7 +428,6 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
     temp_addresses[basic_block_index] =
         flow_graph->instructions_[vertex_info.instruction_start_].GetAddress();
     flow_graph->prime_ += vertex_info.prime_;
-    vertex_info.basic_block_hash_ = GetSdbmHash(basic_block_bytes);
     function_bytes += basic_block_bytes;
   }
 
@@ -384,6 +465,45 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
     edges[i] = EdgeDescriptor(FindVertex(temp_addresses, source_address),
                               FindVertex(temp_addresses, target_address));
     edge_properties[i].flags_ = ProtoToFlowGraphEdgeType(proto_edge.type());
+  }
+
+  MergeFallThroughBasicBlocks(
+      FindVertex(temp_addresses, flow_graph->entry_point_address_),
+      &temp_vertices, &temp_addresses, &temp_bytes, &edges, &edge_properties);
+  for (size_t i = 0; i < temp_vertices.size(); ++i) {
+    temp_vertices[i].basic_block_hash_ = GetSdbmHash(temp_bytes[i]);
+  }
+
+  // Leave the elided instructions out, as they would make unchanged code look
+  // changed. One that starts a basic block stays, since it gives the basic
+  // block its address.
+  if (!elided_instructions.empty()) {
+    auto& instructions = flow_graph->instructions_;
+    size_t vertex = 0;
+    size_t kept = 0;
+    auto elided = elided_instructions.begin();
+    uint32_t old_start = temp_vertices[0].instruction_start_;
+    for (size_t i = 0; i < instructions.size(); ++i) {
+      while (vertex + 1 < temp_vertices.size() &&
+             temp_vertices[vertex + 1].instruction_start_ <= i) {
+        ++vertex;
+        old_start = temp_vertices[vertex].instruction_start_;
+        temp_vertices[vertex].instruction_start_ = kept;
+      }
+      if (elided != elided_instructions.end() && *elided == i) {
+        ++elided;
+        if (i != old_start) {
+          temp_vertices[vertex].prime_ -= kElidedPrime;
+          flow_graph->prime_ -= kElidedPrime;
+          continue;
+        }
+      }
+      if (kept != i) {
+        instructions[kept] = instructions[i];
+      }
+      ++kept;
+    }
+    instructions.erase(instructions.begin() + kept, instructions.end());
   }
 
   // This leaves prime, byte hash etc unaffected. It's debatable whether that is

@@ -14,10 +14,26 @@
 
 #include "third_party/zynamics/bindiff/flow_graph.h"
 
+#include <cstdint>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
+#include "third_party/absl/status/status_matchers.h"
+#include "third_party/zynamics/bindiff/call_graph.h"
+#include "third_party/zynamics/bindiff/instruction.h"
+#include "third_party/zynamics/binexport/binexport2.pb.h"
+#include "third_party/zynamics/binexport/util/types.h"
 
 namespace security::bindiff {
 namespace {
+
+using ::absl_testing::IsOk;
 
 TEST(FlowGraphTest, FlowGraphDefaultValues) {
   FlowGraph flow_graph;
@@ -37,6 +53,201 @@ TEST(FlowGraphTest, FlowGraphDefaultValues) {
   //  void SetMdIndexInverted(double index);
   //  void SetFixedPoint(FixedPoint* fixed_point)
   //  void SetCallGraph(CallGraph* graph);
+}
+
+constexpr uint32_t kRet = 0xD65F03C0;
+constexpr uint32_t kNop = 0xD503201F;
+constexpr uint32_t kMovX0X1 = 0xAA0103E0;
+constexpr uint32_t kCbzX0 = 0xB4000040;  // CBZ X0, +8
+constexpr uint32_t kAdrpX8 = 0x90000008;
+constexpr uint32_t kAddX8X8 = 0x91048D08;   // ADD X8, X8, #0x123
+constexpr uint32_t kAdrX8 = 0x10000008;
+constexpr uint32_t kLdrX0X8 = 0xF9400900;   // LDR X0, [X8, #0x10]
+constexpr uint32_t kLdrX0Literal = 0x58000800;
+
+struct TestInstruction {
+  const char* mnemonic;
+  std::vector<uint32_t> words;
+};
+using TestBasicBlock = std::vector<TestInstruction>;
+struct TestEdge {
+  int source;
+  int target;
+  BinExport2::FlowGraph::Edge::Type type;
+};
+
+// One AArch64 function at 0x1000 with the given basic blocks, laid out one
+// after the other.
+class LoadedFunction {
+ public:
+  LoadedFunction(std::initializer_list<TestBasicBlock> basic_blocks,
+                 std::initializer_list<TestEdge> edges) {
+    BinExport2 proto;
+    proto.mutable_meta_information()->set_architecture_name("ARM-64");
+    proto.mutable_call_graph()->add_vertex()->set_address(0x1000);
+    std::map<std::string, int> mnemonics;
+    Address address = 0x1000;
+    auto* proto_flow_graph = proto.add_flow_graph();
+    for (const auto& basic_block : basic_blocks) {
+      auto* proto_basic_block = proto.add_basic_block();
+      auto* range = proto_basic_block->add_instruction_index();
+      range->set_begin_index(proto.instruction_size());
+      for (const auto& instruction : basic_block) {
+        auto [it, inserted] =
+            mnemonics.emplace(instruction.mnemonic, proto.mnemonic_size());
+        if (inserted) {
+          proto.add_mnemonic()->set_name(instruction.mnemonic);
+        }
+        auto* proto_instruction = proto.add_instruction();
+        proto_instruction->set_address(address);
+        proto_instruction->set_mnemonic_index(it->second);
+        std::string raw_bytes;
+        for (const uint32_t word : instruction.words) {
+          for (int shift = 0; shift < 32; shift += 8) {
+            raw_bytes.push_back(static_cast<char>(word >> shift));
+          }
+        }
+        address += raw_bytes.size();
+        proto_instruction->set_raw_bytes(std::move(raw_bytes));
+      }
+      range->set_end_index(proto.instruction_size());
+      proto_flow_graph->add_basic_block_index(proto.basic_block_size() - 1);
+    }
+    proto_flow_graph->set_entry_basic_block_index(0);
+    for (const auto& edge : edges) {
+      auto* proto_edge = proto_flow_graph->add_edge();
+      proto_edge->set_source_basic_block_index(edge.source);
+      proto_edge->set_target_basic_block_index(edge.target);
+      proto_edge->set_type(edge.type);
+    }
+
+    EXPECT_THAT(call_graph_.Read(proto, "test"), IsOk());
+    auto flow_graph =
+        FlowGraph::FromProto(proto, proto.flow_graph(0), call_graph_, cache_);
+    EXPECT_THAT(flow_graph, IsOk());
+    flow_graph_ = std::move(*flow_graph);
+  }
+
+  const FlowGraph& operator*() const { return *flow_graph_; }
+  const FlowGraph* operator->() const { return flow_graph_.get(); }
+
+ private:
+  Instruction::Cache cache_;
+  CallGraph call_graph_;
+  std::unique_ptr<FlowGraph> flow_graph_;
+};
+
+void ExpectSameCode(const FlowGraph& one, const FlowGraph& two) {
+  EXPECT_EQ(one.GetBasicBlockCount(), two.GetBasicBlockCount());
+  EXPECT_EQ(one.GetInstructionCount(), two.GetInstructionCount());
+  EXPECT_EQ(one.GetPrime(), two.GetPrime());
+  EXPECT_EQ(one.GetHash(), two.GetHash());
+  EXPECT_EQ(one.GetMdIndex(), two.GetMdIndex());
+  for (FlowGraph::Vertex vertex = 0;
+       vertex < one.GetBasicBlockCount() && vertex < two.GetBasicBlockCount();
+       ++vertex) {
+    EXPECT_EQ(one.GetPrime(vertex), two.GetPrime(vertex)) << vertex;
+    EXPECT_EQ(one.GetHash(vertex), two.GetHash(vertex)) << vertex;
+    EXPECT_EQ(one.GetInstructionCount(vertex), two.GetInstructionCount(vertex))
+        << vertex;
+  }
+}
+
+constexpr auto kUnconditional = BinExport2::FlowGraph::Edge::UNCONDITIONAL;
+constexpr auto kTrue = BinExport2::FlowGraph::Edge::CONDITION_TRUE;
+constexpr auto kFalse = BinExport2::FlowGraph::Edge::CONDITION_FALSE;
+
+// BinExport ends a basic block where another function branches to. The same
+// function then has more basic blocks in one build than in the other.
+TEST(FlowGraphFromProtoTest, JoinsBasicBlocksThatOnlyFollowEachOther) {
+  LoadedFunction split({{{"MOV", {kMovX0X1}}},
+                        {{"MOV", {kMovX0X1}}, {"MOV", {kMovX0X1}}},
+                        {{"RET", {kRet}}}},
+                       {{0, 1, kUnconditional}, {1, 2, kUnconditional}});
+  LoadedFunction whole({{{"MOV", {kMovX0X1}},
+                         {"MOV", {kMovX0X1}},
+                         {"MOV", {kMovX0X1}},
+                         {"RET", {kRet}}}},
+                       {});
+  EXPECT_EQ(split->GetBasicBlockCount(), 1);
+  EXPECT_EQ(split->GetInstructionCount(), 4);
+  ExpectSameCode(*split, *whole);
+}
+
+TEST(FlowGraphFromProtoTest, KeepsBasicBlocksWithSeveralWaysInOrOut) {
+  // 0 branches to 1 or 2, 1 goes on to 2.
+  LoadedFunction diamond(
+      {{{"CBZ", {kCbzX0}}}, {{"MOV", {kMovX0X1}}}, {{"RET", {kRet}}}},
+      {{0, 2, kTrue}, {0, 1, kFalse}, {1, 2, kUnconditional}});
+  EXPECT_EQ(diamond->GetBasicBlockCount(), 3);
+
+  // Two basic blocks that only lead to each other: the second is joined to
+  // the first, and the way back becomes an edge of that basic block to itself.
+  LoadedFunction loop({{{"MOV", {kMovX0X1}}}, {{"MOV", {kMovX0X1}}}},
+                      {{0, 1, kUnconditional}, {1, 0, kUnconditional}});
+  EXPECT_EQ(loop->GetBasicBlockCount(), 1);
+  EXPECT_EQ(loop->GetInstructionCount(), 2);
+}
+
+// The linker encodes an address computation by how far away the address is.
+TEST(FlowGraphFromProtoTest, LinkerEncodingsOfAnAddressAreTheSameCode) {
+  // IDA shows ADRP and ADD as a single ADRL.
+  LoadedFunction far({{{"ADRL", {kAdrpX8, kAddX8X8}}, {"RET", {kRet}}}}, {});
+  LoadedFunction near_(
+      {{{"ADR", {kAdrX8}}, {"NOP", {kNop}}, {"RET", {kRet}}}}, {});
+  EXPECT_EQ(far->GetInstructionCount(), 2);
+  ExpectSameCode(*far, *near_);
+
+  LoadedFunction page_load(
+      {{{"MOV", {kMovX0X1}},
+        {"ADRP", {kAdrpX8}},
+        {"LDR", {kLdrX0X8}},
+        {"RET", {kRet}}}},
+      {});
+  LoadedFunction literal_load(
+      {{{"MOV", {kMovX0X1}},
+        {"NOP", {kNop}},
+        {"LDR", {kLdrX0Literal}},
+        {"RET", {kRet}}}},
+      {});
+  EXPECT_EQ(page_load->GetInstructionCount(), 3);
+  ExpectSameCode(*page_load, *literal_load);
+
+  LoadedFunction other({{{"MOV", {kMovX0X1}}, {"RET", {kRet}}}}, {});
+  EXPECT_NE(far->GetHash(), other->GetHash());
+  EXPECT_NE(far->GetPrime(), other->GetPrime());
+}
+
+// An instruction that is left out of a comparison still starts its basic
+// block, both where the block is split and where it is not.
+TEST(FlowGraphFromProtoTest, ElidedInstructionStartingABasicBlockStays) {
+  LoadedFunction page_load({{{"CBZ", {kCbzX0}}},
+                            {{"ADRP", {kAdrpX8}}, {"LDR", {kLdrX0X8}}},
+                            {{"RET", {kRet}}}},
+                           {{0, 2, kTrue}, {0, 1, kFalse},
+                            {1, 2, kUnconditional}});
+  LoadedFunction literal_load({{{"CBZ", {kCbzX0}}},
+                               {{"NOP", {kNop}}, {"LDR", {kLdrX0Literal}}},
+                               {{"RET", {kRet}}}},
+                              {{0, 2, kTrue}, {0, 1, kFalse},
+                               {1, 2, kUnconditional}});
+  EXPECT_EQ(page_load->GetBasicBlockCount(), 3);
+  EXPECT_EQ(page_load->GetInstructionCount(1), 2);
+  EXPECT_EQ(page_load->GetAddress(1), 0x1004);
+  ExpectSameCode(*page_load, *literal_load);
+
+  // The ADRP starts a basic block that is joined to the one before it.
+  LoadedFunction split({{{"MOV", {kMovX0X1}}},
+                        {{"ADRP", {kAdrpX8}}, {"LDR", {kLdrX0X8}}},
+                        {{"RET", {kRet}}}},
+                       {{0, 1, kUnconditional}, {1, 2, kUnconditional}});
+  LoadedFunction whole({{{"MOV", {kMovX0X1}},
+                         {"NOP", {kNop}},
+                         {"LDR", {kLdrX0Literal}},
+                         {"RET", {kRet}}}},
+                       {});
+  EXPECT_EQ(split->GetInstructionCount(), 3);
+  ExpectSameCode(*split, *whole);
 }
 
 }  // namespace

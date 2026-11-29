@@ -337,6 +337,14 @@ if(BUILD_TESTING AND BINDIFF_BUILD_TESTING)
   )
   gtest_discover_tests(match_tests)
 
+  add_executable(flow_graph_test flow_graph_test.cc)
+  target_link_libraries(flow_graph_test
+    absl::status_matchers
+    bindiff_test_base
+    bindiff_shared
+  )
+  gtest_discover_tests(flow_graph_test)
+
   add_executable(position_independent_test position_independent_test.cc)
   target_link_libraries(position_independent_test
     bindiff_test_base
