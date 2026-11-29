@@ -34,9 +34,6 @@ class MatchingStepName : public MatchingStep {
                        MatchingContext& context, MatchingSteps& matching_steps,
                        const MatchingStepsFlowGraph& default_steps);
 
- private:
-  void GetUnmatchedFlowGraphsByNameHash(const FlowGraphs& flow_graphs,
-                                        FlowGraphIntMap& flow_graphs_map);
 };
 
 }  // namespace security::bindiff
