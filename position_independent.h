@@ -50,6 +50,10 @@ class PositionIndependentEncoder {
                                 std::string* out);
 
  private:
+  std::optional<Address> AppendWord(Address address,
+                                    absl::string_view raw_bytes,
+                                    std::string* out);
+
   bool aarch64_;
   // Bit n is set while Xn holds the page address an ADRP computed.
   uint32_t page_registers_ = 0;

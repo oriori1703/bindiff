@@ -50,10 +50,21 @@ PositionIndependentEncoder::PositionIndependentEncoder(
 
 std::optional<Address> PositionIndependentEncoder::Append(
     Address address, absl::string_view raw_bytes, std::string* out) {
-  if (!aarch64_ || raw_bytes.size() != 4) {
+  if (!aarch64_ || raw_bytes.empty() || raw_bytes.size() % 4 != 0) {
     out->append(raw_bytes);
     return std::nullopt;
   }
+  // A disassembler may present several machine instructions as one, such as
+  // an ADRP and the ADD that completes it.
+  std::optional<Address> branch_target;
+  for (; !raw_bytes.empty(); raw_bytes.remove_prefix(4), address += 4) {
+    branch_target = AppendWord(address, raw_bytes.substr(0, 4), out);
+  }
+  return branch_target;
+}
+
+std::optional<Address> PositionIndependentEncoder::AppendWord(
+    Address address, absl::string_view raw_bytes, std::string* out) {
   const auto* bytes = reinterpret_cast<const uint8_t*>(raw_bytes.data());
   const uint32_t word = bytes[0] | bytes[1] << 8 | bytes[2] << 16 |
                         static_cast<uint32_t>(bytes[3]) << 24;

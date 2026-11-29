@@ -105,6 +105,16 @@ TEST(PositionIndependentEncoderTest, AddressPairsDoNotDependOnTarget) {
               Ne(Encode(0x1000, {Adrp(9, 0x123), AddImm(9, 9, 0x456)})));
 }
 
+// IDA shows an ADRP and its ADD as one eight byte ADRL.
+TEST(PositionIndependentEncoderTest, HandlesInstructionsOfSeveralWords) {
+  PositionIndependentEncoder merged("ARM-64");
+  std::string merged_out;
+  merged.Append(0x1000, Bytes(Adrp(8, 0x123)) + Bytes(AddImm(8, 8, 0x456)),
+                &merged_out);
+  EXPECT_THAT(merged_out,
+              Eq(Encode(0x2000, {Adrp(8, 0x77), AddImm(8, 8, 0x8)})));
+}
+
 TEST(PositionIndependentEncoderTest, PageRegisterIsTrackedAcrossInstructions) {
   // Two fields of the same page, with an unrelated instruction in between.
   EXPECT_THAT(
