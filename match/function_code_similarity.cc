@@ -139,34 +139,45 @@ bool MatchingStepCodeSimilarity::FindFixedPoints(
   bool discovered = false;
 
   // The same code, in address order. The hash steps do this for the functions
-  // they are given, which are not always all of them.
-  std::map<uint64_t, std::vector<FlowGraph*>> same_code_1, same_code_2;
-  for (FlowGraph* flow_graph : flow_graphs_1) {
-    if (IsCandidate(flow_graph)) {
-      same_code_1[flow_graph->GetHash()].push_back(flow_graph);
+  // they are given, which are not always all of them. First the functions
+  // that are the same with their small callees in place: functions that are
+  // little more than calls of outlined code have the same instructions of
+  // their own whatever they do.
+  const auto pair_same_code = [&](bool with_callees_in_place) {
+    std::map<uint64_t, std::vector<FlowGraph*>> same_code_1, same_code_2;
+    const auto hash = [with_callees_in_place](const FlowGraph* flow_graph) {
+      return with_callees_in_place ? flow_graph->GetHashWithInlinedCallees()
+                                   : flow_graph->GetHash();
+    };
+    for (FlowGraph* flow_graph : flow_graphs_1) {
+      if (IsCandidate(flow_graph)) {
+        same_code_1[hash(flow_graph)].push_back(flow_graph);
+      }
     }
-  }
-  for (FlowGraph* flow_graph : flow_graphs_2) {
-    if (IsCandidate(flow_graph)) {
-      same_code_2[flow_graph->GetHash()].push_back(flow_graph);
+    for (FlowGraph* flow_graph : flow_graphs_2) {
+      if (IsCandidate(flow_graph)) {
+        same_code_2[hash(flow_graph)].push_back(flow_graph);
+      }
     }
-  }
-  for (const auto& [hash, primary] : same_code_1) {
-    const auto found = same_code_2.find(hash);
-    if (found == same_code_2.end()) {
-      continue;
+    for (const auto& [key, primary] : same_code_1) {
+      const auto found = same_code_2.find(key);
+      if (found == same_code_2.end()) {
+        continue;
+      }
+      // Copies that nothing told apart, see MatchingContext::pair_ties_.
+      if (!context.pair_ties_ &&
+          (primary.size() > 1 || found->second.size() > 1)) {
+        continue;
+      }
+      const auto& secondary = found->second;
+      for (size_t i = 0; i < primary.size() && i < secondary.size(); ++i) {
+        discovered |=
+            AddMatch(primary[i], secondary[i], step, context, default_steps);
+      }
     }
-    // Copies that nothing told apart, see MatchingContext::pair_ties_.
-    if (!context.pair_ties_ &&
-        (primary.size() > 1 || found->second.size() > 1)) {
-      continue;
-    }
-    const auto& secondary = found->second;
-    for (size_t i = 0; i < primary.size() && i < secondary.size(); ++i) {
-      discovered |=
-          AddMatch(primary[i], secondary[i], step, context, default_steps);
-    }
-  }
+  };
+  pair_same_code(/*with_callees_in_place=*/true);
+  pair_same_code(/*with_callees_in_place=*/false);
 
   // The most similar code. Matching two functions frees their runners-up for
   // each other, so go around until nothing is found.

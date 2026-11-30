@@ -876,6 +876,25 @@ TEST_F(CodeSimilarityStepTest, PairsTheSameCodeInAddressOrder) {
                              ::testing::Pair(0x2000, 0x6000)));
 }
 
+// Functions that only call outlined code have the same instructions of their
+// own. What tells them apart is the code they call.
+TEST_F(CodeSimilarityStepTest, PairsCallersOfFragmentsByTheFragments) {
+  // Two callers each, of a fragment with one code and of one with another,
+  // in the other order in the secondary.
+  LoadedBinary primary({{0x1000, {BlTo(0x1000, 0x8000), kRet}},
+                        {0x2000, {BlTo(0x2000, 0x9000), kRet}},
+                        {0x8000, {kA, kB, kRet}},
+                        {0x9000, {kC, kD, kRet}}});
+  LoadedBinary secondary({{0x5000, {BlTo(0x5000, 0x9000), kRet}},
+                          {0x6000, {BlTo(0x6000, 0x8000), kRet}},
+                          {0x8000, {kA, kB, kRet}},
+                          {0x9000, {kC, kD, kRet}}});
+  EXPECT_THAT(
+      Match<MatchingStepCodeSimilarity>(primary, secondary),
+      ::testing::IsSupersetOf({::testing::Pair(0x1000, 0x6000),
+                               ::testing::Pair(0x2000, 0x5000)}));
+}
+
 // The steps that go by position do not match two functions that have next to
 // nothing in common.
 TEST_F(CodeSimilarityStepTest, PositionAloneIsNotEnough) {
