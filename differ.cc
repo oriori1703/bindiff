@@ -614,8 +614,7 @@ FunctionsComparedInPlace FindFunctionsComparedInPlace(
   InPlaceFinder finder2(flow_graphs2);
   for (const FlowGraph* flow_graph : flow_graphs1) {
     const FixedPoint* fixed_point = flow_graph->GetFixedPoint();
-    if ((fixed_point != nullptr && fixed_point->GetSimilarity() >= 1.0) ||
-        IsSameWithCalleesInPlace(*flow_graph) ||
+    if (IsSameWithCalleesInPlace(*flow_graph) ||
         !finder1.IsComparedInPlace(flow_graph)) {
       continue;
     }

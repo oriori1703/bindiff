@@ -754,6 +754,28 @@ TEST(FunctionsComparedInPlaceTest, FindsFragmentsOfIdenticalFunctions) {
     EXPECT_THAT(found.secondary, ::testing::ElementsAre(0x5000));
   }
   {
+    // Two fragments with the same instructions of their own that lead on to
+    // other code, a part of what an outliner cut in two, are a match of two
+    // unchanged functions by their score. They are other code all the same.
+    LoadedBinary primary({{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+                          {0x2000, {kMovX0X1, kMovX0X1, kAddX0, kRet}},
+                          {0x5000, {kMovX0X1, BTo(0x5004, 0x6000)}},
+                          {0x6000, {kLdrX0X0, kRet}}});
+    LoadedBinary secondary({{0x1000, {kMovX0X1, kLdrX0X0, kAddX0, kRet}},
+                            {0x2000, {BlTo(0x2000, 0x5000), kAddX0, kRet}},
+                            {0x5000, {kMovX0X1, BTo(0x5004, 0x6000)}},
+                            {0x6000, {kMovX0X1, kRet}}});
+    FixedPoint first, second, fragments;
+    match(primary, 0x1000, secondary, 0x1000, &first);
+    match(primary, 0x2000, secondary, 0x2000, &second);
+    match(primary, 0x5000, secondary, 0x5000, &fragments);
+    fragments.SetSimilarity(1.0);
+    const auto found = FindFunctionsComparedInPlace(primary.flow_graphs(),
+                                                    secondary.flow_graphs());
+    EXPECT_THAT(found.primary, ::testing::ElementsAre(0x5000, 0x6000));
+    EXPECT_THAT(found.secondary, ::testing::ElementsAre(0x5000, 0x6000));
+  }
+  {
     // A second function that uses the fragment has no counterpart, a third
     // has one with other code: the fragment is part of what is new.
     for (const bool matched : {false, true}) {

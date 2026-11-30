@@ -71,7 +71,8 @@ void DeleteFlowGraphs(FlowGraphs* absl_nullable flow_graphs);
 // functions differs.
 //
 // For a matched pair, both functions are listed, and only if this holds for
-// both and their similarity is below 1. Call after Diff().
+// both and they are not the same code with their own callees in place. Call
+// after Diff().
 struct FunctionsComparedInPlace {
   std::vector<Address> primary;
   std::vector<Address> secondary;
