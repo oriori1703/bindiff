@@ -638,6 +638,25 @@ FunctionsComparedInPlace FindFunctionsComparedInPlace(
   return result;
 }
 
+std::vector<std::pair<Address, Address>> FindMatchesDifferingInPlace(
+    const FixedPoints& fixed_points) {
+  std::vector<std::pair<Address, Address>> result;
+  for (const FixedPoint& fixed_point : fixed_points) {
+    const FlowGraph& primary = *fixed_point.GetPrimary();
+    const FlowGraph& secondary = *fixed_point.GetSecondary();
+    if (primary.HasPositionIndependentHash() &&
+        secondary.HasPositionIndependentHash() &&
+        primary.GetHash() == secondary.GetHash() &&
+        primary.GetHashWithInlinedCallees() !=
+            secondary.GetHashWithInlinedCallees()) {
+      result.emplace_back(primary.GetEntryPointAddress(),
+                          secondary.GetEntryPointAddress());
+    }
+  }
+  std::sort(result.begin(), result.end());
+  return result;
+}
+
 double GetSimilarityScore(const FlowGraph& flow_graph1,
                           const FlowGraph& flow_graph2,
                           const Histogram& histogram, const Counts& counts) {

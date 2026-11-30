@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "third_party/absl/base/nullability.h"
@@ -77,6 +78,17 @@ struct FunctionsComparedInPlace {
 };
 FunctionsComparedInPlace FindFunctionsComparedInPlace(
     const FlowGraphs& flow_graphs1, const FlowGraphs& flow_graphs2);
+
+// Matches of two functions whose own instructions are the same, and that are
+// not the same code once the instructions of their small callees are put in
+// the place of the calls, see FlowGraph::GetHashWithInlinedCallees(): as the
+// addresses of the primary and the secondary function, in that order. The
+// similarity of such a match says that nothing changed, which is true of the
+// two functions and not of the outlined code that belongs to them. Where a
+// function was looked at with too many callees to put them all in place, it
+// is listed as well. Call after Diff().
+std::vector<std::pair<Address, Address>> FindMatchesDifferingInPlace(
+    const FixedPoints& fixed_points);
 
 // Removes all fixed point assignments from flow graphs so they can be used
 // again for a different comparison.

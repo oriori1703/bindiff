@@ -757,6 +757,34 @@ TEST(FunctionsComparedInPlaceTest, FindsFragmentsOfIdenticalFunctions) {
   }
 }
 
+// Two functions with the same instructions of their own can differ in what
+// an outliner took out of them.
+TEST(MatchesDifferingInPlaceTest, FindsMatchesWhoseFragmentsDiffer) {
+  constexpr uint32_t kAddX0 = 0x91004260;    // ADD X0, X19, #0x10
+  constexpr uint32_t kLdrX0X0 = 0xF9400000;  // LDR X0, [X0]
+  constexpr uint32_t kMovX0X1 = 0xAA0103E0;  // MOV X0, X1
+  LoadedBinary primary({{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+                        {0x2000, {BlTo(0x2000, 0x5000), kRet}},
+                        {0x3000, {kLdrX0X0, kMovX0X1, kRet}},
+                        {0x5000, {kLdrX0X0, kRet}}});
+  // The fragment the first function calls has other code here. The second
+  // calls one that was cut differently. The third has the same instructions
+  // and no callee.
+  LoadedBinary secondary({{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+                          {0x2000, {BlTo(0x2000, 0x6000), kRet}},
+                          {0x3000, {kLdrX0X0, kMovX0X1, kRet}},
+                          {0x5000, {kMovX0X1, kRet}},
+                          {0x6000, {kLdrX0X0, kRet}}});
+  FixedPoints fixed_points;
+  for (const Address address : {0x1000, 0x2000, 0x3000}) {
+    const auto [fixed_point, is_new] = fixed_points.emplace(
+        primary.mutable_at(address), secondary.mutable_at(address), "test");
+    ASSERT_TRUE(is_new);
+  }
+  EXPECT_THAT(FindMatchesDifferingInPlace(fixed_points),
+              ::testing::ElementsAre(::testing::Pair(0x1000, 0x1000)));
+}
+
 TEST(CodeSimilarityTest, CountsSharedWords) {
   EXPECT_EQ(GetWordSimilarity({1, 2, 3, 4}, {1, 2, 3, 4}), 1.0);
   EXPECT_EQ(GetWordSimilarity({1, 2, 3, 4}, {5, 6, 7, 8}), 0.0);

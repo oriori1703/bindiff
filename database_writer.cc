@@ -229,6 +229,8 @@ absl::Status DatabaseWriter::DeleteFromTempDatabase(Address primary,
 absl::Status DatabaseWriter::PrepareDatabase() {
   ABSL_RETURN_IF_ERROR(
       database_.Execute("DROP TABLE IF EXISTS inlinedfunction"));
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("DROP TABLE IF EXISTS inlineddifference"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS metadata"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS file"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS instruction"));
@@ -327,6 +329,29 @@ absl::Status DatabaseWriter::PrepareDatabase() {
                         "UNIQUE(file, address),"
                         "FOREIGN KEY(file) REFERENCES file(id)"
                         ")"));
+  // Matches that differ in the code of their small callees only, see
+  // FindMatchesDifferingInPlace().
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("CREATE TABLE inlineddifference ("
+                        "address1 BIGINT,"
+                        "address2 BIGINT,"
+                        "UNIQUE(address1, address2)"
+                        ")"));
+  return absl::OkStatus();
+}
+
+absl::Status DatabaseWriter::WriteMatchesDifferingInPlace(
+    const FixedPoints& fixed_points) {
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement statement,
+      database_.Statement(
+          "INSERT INTO inlineddifference VALUES (:address1,:address2)"));
+  for (const auto& [primary, secondary] :
+       FindMatchesDifferingInPlace(fixed_points)) {
+    ABSL_RETURN_IF_ERROR(
+        statement.BindInt64(primary).BindInt64(secondary).Execute());
+    statement.Reset();
+  }
   return absl::OkStatus();
 }
 
@@ -606,6 +631,7 @@ absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
         ABSL_RETURN_IF_ERROR(WriteMatches(fixed_points));
         ABSL_RETURN_IF_ERROR(
             WriteFunctionsComparedInPlace(flow_graphs1, flow_graphs2));
+        ABSL_RETURN_IF_ERROR(WriteMatchesDifferingInPlace(fixed_points));
         return absl::OkStatus();
       }();
       !status.ok()) {

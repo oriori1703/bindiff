@@ -89,6 +89,7 @@ class DatabaseWriter : public Writer {
   absl::Status WriteMatches(const FixedPoints& fixed_points);
   absl::Status WriteFunctionsComparedInPlace(const FlowGraphs& flow_graphs1,
                                              const FlowGraphs& flow_graphs2);
+  absl::Status WriteMatchesDifferingInPlace(const FixedPoints& fixed_points);
   absl::Status WriteAlgorithms();
 
   NameToId basic_block_steps_;
