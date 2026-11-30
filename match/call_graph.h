@@ -254,6 +254,10 @@ bool FindFixedPoints(const FlowGraph* primary_parent,
 // little doubt, such as the same code or the same name, so that the worst
 // that happens is that one copy is taken for another.
 //
+// With `pair_rest_in_order`, what `refine` tells apart is paired in address
+// order as well, for a feature that says the functions are the same one
+// whatever `refine` makes of them.
+//
 // With `forward_non_candidates`, functions that are not candidates for this
 // step are handed to the next one when this step was itself handed a group. A
 // step that only applies to some functions, those with a name for example,
@@ -271,7 +275,7 @@ bool FindFixedPointsInGroups(
     const std::function<bool(const FlowGraph*)>& is_candidate,
     const std::function<uint64_t(const FlowGraph&)>& feature,
     const std::function<uint64_t(const FlowGraph&)>& refine,
-    bool forward_non_candidates = false);
+    bool forward_non_candidates = false, bool pair_rest_in_order = false);
 
 bool FindFixedPointsEdge(const FlowGraph* primary_parent,
                          const FlowGraph* secondary_parent,

@@ -22,6 +22,7 @@
 #include <string>
 #include <utility>
 
+#include "third_party/absl/container/flat_hash_map.h"
 #include "third_party/absl/status/status.h"
 #include "third_party/absl/strings/string_view.h"
 #include "third_party/zynamics/bindiff/comment.h"
@@ -203,6 +204,13 @@ class CallGraph {
   void SetDemangledName(Vertex vertex, std::string name);
   // Returns the demangled name if available, raw name otherwise.
   const std::string& GetGoodName(Vertex vertex) const;
+  // Returns what a function with a real name is matched by: a hash of
+  // GetGoodName(), for a copy that of the function the copy is of. Where
+  // several functions have one name, a disassembler tells them apart with a
+  // number behind it. IDA calls the copies of `f` `f_0`, `f_1` and so on in
+  // address order, which is another order in another build. `f_1` counts as
+  // a copy of `f` only where there is a function `f`.
+  uint64_t GetNameKey(Vertex vertex) const;
 
   // Returns the name of the original input binary if known, else empty
   // std::string.
@@ -251,6 +259,9 @@ class CallGraph {
   std::string exe_hash_;
   CommentsByOperatorId comments_;
   std::unique_ptr<PageRegisterEffects> page_register_effects_;
+  // The functions with a real name by the hash of the raw name, built when
+  // GetNameKey() first needs it.
+  mutable std::unique_ptr<absl::flat_hash_map<uint64_t, Vertex>> real_names_;
   std::string filename_;
 };
 

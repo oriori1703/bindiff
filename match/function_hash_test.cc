@@ -195,6 +195,29 @@ TEST_F(FunctionHashTest, RealNamesComeBeforeCode) {
   }
 }
 
+// The number a disassembler puts behind the name of a copy is not part of the
+// name: which copy is `f` and which `f_0` goes by where they are.
+TEST_F(FunctionHashTest, CopiesOfANameAreMatchedByTheirCode) {
+  ScopedConfiguredStep name_step("function: name hash matching");
+  auto primary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeFunction(0x1000, "f", 7).SetRealName(),
+                         MakeFunction(0x2000, "f_0", 8).SetRealName(),
+                         MakeFunction(0x3000, "g_1", 9).SetRealName()})
+          .Build(cache_);
+  auto secondary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeFunction(0x5000, "f", 8).SetRealName(),
+                         MakeFunction(0x6000, "f_0", 7).SetRealName(),
+                         // There is no `g`, so this is the name of a function
+                         // and stays with it.
+                         MakeFunction(0x7000, "g_1", 10).SetRealName(),
+                         MakeFunction(0x8000, "g_2", 9).SetRealName()})
+          .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x6000), Pair(0x2000, 0x5000)));
+}
+
 // Where names are not matched on, they do not decide anything.
 TEST_F(FunctionHashTest, RealNamesDoNotDecideWithoutTheNameStep) {
   auto primary = DiffBinaryBuilder()

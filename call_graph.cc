@@ -67,6 +67,7 @@ void CallGraph::Reset() {
   exe_hash_ = "";
   comments_.clear();
   page_register_effects_.reset();
+  real_names_.reset();
   filename_ = "";
 }
 
@@ -363,6 +364,7 @@ const std::string& CallGraph::GetName(Vertex vertex) const {
 
 void CallGraph::SetName(Vertex vertex, std::string name) {
   graph_[vertex].name_ = std::move(name);
+  real_names_.reset();
 }
 
 const std::string& CallGraph::GetDemangledName(Vertex vertex) const {
@@ -383,6 +385,29 @@ const std::string& CallGraph::GetGoodName(Vertex vertex) const {
     return graph_[vertex].demangled_name_;
   }
   return graph_[vertex].name_;
+}
+
+uint64_t CallGraph::GetNameKey(Vertex vertex) const {
+  const std::string& name = GetName(vertex);
+  const size_t number = name.find_last_not_of("0123456789");
+  if (number != std::string::npos && number + 1 < name.size() && number > 0 &&
+      name[number] == '_') {
+    if (real_names_ == nullptr) {
+      real_names_ =
+          std::make_unique<absl::flat_hash_map<uint64_t, Vertex>>();
+      for (auto [it, end] = boost::vertices(graph_); it != end; ++it) {
+        if (HasRealName(*it)) {
+          real_names_->emplace(GetStableHash(GetName(*it)), *it);
+        }
+      }
+    }
+    const auto original = real_names_->find(
+        GetStableHash(absl::string_view(name).substr(0, number)));
+    if (original != real_names_->end()) {
+      return GetStableHash(GetGoodName(original->second));
+    }
+  }
+  return GetStableHash(GetGoodName(vertex));
 }
 
 bool CallGraph::IsCircular(const Edge& edge) const {

@@ -152,7 +152,7 @@ bool MatchingContext::NameKey(const FlowGraph& flow_graph, uint64_t* key) {
   if (!flow_graph.HasRealName()) {
     return false;
   }
-  *key = GetStableHash(flow_graph.GetGoodName());
+  *key = flow_graph.GetNameKey();
   return true;
 }
 

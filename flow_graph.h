@@ -289,6 +289,9 @@ class FlowGraph {
   const std::string& GetDemangledName() const;
   // Returns the demangled name if available, raw name otherwise.
   const std::string& GetGoodName() const;
+  // What the function is matched by if it has a real name, see
+  // CallGraph::GetNameKey().
+  uint64_t GetNameKey() const;
 
  protected:
   using AddressToLevelMap = std::vector<std::pair<Address, Level>>;

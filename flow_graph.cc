@@ -140,6 +140,10 @@ const std::string& FlowGraph::GetGoodName() const {
   return call_graph_->GetGoodName(call_graph_vertex_);
 }
 
+uint64_t FlowGraph::GetNameKey() const {
+  return call_graph_->GetNameKey(call_graph_vertex_);
+}
+
 bool FlowGraph::HasRealName() const {
   return call_graph_->HasRealName(call_graph_vertex_);
 }

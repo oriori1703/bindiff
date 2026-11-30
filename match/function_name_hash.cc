@@ -41,10 +41,13 @@ bool MatchingStepName::FindFixedPoints(
       [](const FlowGraph* graph) {
         return !graph->GetFixedPoint() && graph->HasRealName();
       },
-      [](const FlowGraph& graph) { return GetStableHash(graph.GetGoodName()); },
+      [](const FlowGraph& graph) { return graph.GetNameKey(); },
       [](const FlowGraph& graph) { return GetStableHash(graph.GetName()); },
       // Functions without a name go on to the steps after this one.
-      /*forward_non_candidates=*/true);
+      /*forward_non_candidates=*/true,
+      // Copies of a name that differ in the number behind it and in their
+      // code: in the order the numbers were given in.
+      /*pair_rest_in_order=*/true);
 }
 
 }  // namespace security::bindiff

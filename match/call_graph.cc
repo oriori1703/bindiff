@@ -260,7 +260,7 @@ bool FindFixedPointsInGroups(
     const std::function<bool(const FlowGraph*)>& is_candidate,
     const std::function<uint64_t(const FlowGraph&)>& feature,
     const std::function<uint64_t(const FlowGraph&)>& refine,
-    bool forward_non_candidates) {
+    bool forward_non_candidates, bool pair_rest_in_order) {
   const MatchingStep& step = *matching_steps.front();
   matching_steps.pop_front();
 
@@ -304,6 +304,11 @@ bool FindFixedPointsInGroups(
         step, context, default_steps);
     discovered |=
         PairByKey(primary, secondary, refine, step, context, default_steps);
+    if (pair_rest_in_order) {
+      discovered |= PairByKey(
+          primary, secondary, [](const FlowGraph&) { return uint64_t{0}; },
+          step, context, default_steps);
+    }
   }
 
   // Not for the whole binary: every function gets its turn with the next step
