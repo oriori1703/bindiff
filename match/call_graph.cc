@@ -250,6 +250,47 @@ bool PairByKey(const Group& primary, const Group& secondary,
   return discovered;
 }
 
+// Pairs the members of two groups that refer to the same strings, in address
+// order. Members that refer to no strings are left alone. With `only_unique`,
+// so are those that share their strings with another member of their group.
+// With `refine`, the members of a pair also have to agree in that.
+bool PairByStrings(const Group& primary, const Group& secondary,
+                   bool only_unique,
+                   const std::function<uint64_t(const FlowGraph&)>* refine,
+                   const MatchingStep& step, MatchingContext& context,
+                   const MatchingStepsFlowGraph& default_steps) {
+  Groups by_key_1, by_key_2;
+  const auto add = [refine](FlowGraph* graph, Groups* groups) {
+    if (!graph->GetFixedPoint() && graph->GetStringReferences() > 1) {
+      (*groups)[CombineStableHash(refine ? (*refine)(*graph) : 0,
+                                  graph->GetStringReferences())]
+          .push_back(graph);
+    }
+  };
+  for (FlowGraph* graph : primary) {
+    add(graph, &by_key_1);
+  }
+  for (FlowGraph* graph : secondary) {
+    add(graph, &by_key_2);
+  }
+  bool discovered = false;
+  for (const auto& [value, group_1] : by_key_1) {
+    const auto found = by_key_2.find(value);
+    if (found == by_key_2.end()) {
+      continue;
+    }
+    const Group& group_2 = found->second;
+    if (only_unique && (group_1.size() != 1 || group_2.size() != 1)) {
+      continue;
+    }
+    for (size_t i = 0; i < group_1.size() && i < group_2.size(); ++i) {
+      discovered |=
+          AddMatch(group_1[i], group_2[i], step, context, default_steps);
+    }
+  }
+  return discovered;
+}
+
 }  // namespace
 
 bool FindFixedPointsInGroups(
@@ -264,6 +305,8 @@ bool FindFixedPointsInGroups(
   const MatchingStep& step = *matching_steps.front();
   matching_steps.pop_front();
 
+  // As opposed to the whole binary.
+  const bool handed_a_group = &flow_graphs_1 != &context.primary_flow_graphs_;
   Groups groups_1 = GroupBy(flow_graphs_1, is_candidate, feature);
   Groups groups_2 = GroupBy(flow_graphs_2, is_candidate, feature);
   bool discovered = false;
@@ -274,10 +317,23 @@ bool FindFixedPointsInGroups(
     }
     Group& secondary = found->second;
     if (primary.size() == 1 && secondary.size() == 1) {
-      discovered |= AddMatch(primary.front(), secondary.front(), step, context,
-                             default_steps);
+      // Among the few functions that the callers or callees of a match are,
+      // two that refer to different strings are not taken for each other:
+      // each may have its like elsewhere, and the whole binary gets its turn
+      // with this step.
+      if (!handed_a_group || primary.front()->GetStringReferences() ==
+                                 secondary.front()->GetStringReferences()) {
+        discovered |= AddMatch(primary.front(), secondary.front(), step,
+                               context, default_steps);
+      }
       continue;
     }
+
+    // A string that only one of them refers to on either side says more
+    // about which is which than where they sit.
+    discovered |= PairByStrings(primary, secondary, /*only_unique=*/true,
+                                /*refine=*/nullptr, step, context,
+                                default_steps);
 
     if (!matching_steps.empty()) {
       MatchingStep* drill_down_step = matching_steps.front();
@@ -302,6 +358,13 @@ bool FindFixedPointsInGroups(
                                  : 0);
         },
         step, context, default_steps);
+    // Then those that refer to the same strings, and of those that differ in
+    // `refine` the ones that are the only ones left with their strings.
+    discovered |= PairByStrings(primary, secondary, /*only_unique=*/false,
+                                &refine, step, context, default_steps);
+    discovered |= PairByStrings(primary, secondary, /*only_unique=*/true,
+                                /*refine=*/nullptr, step, context,
+                                default_steps);
     discovered |=
         PairByKey(primary, secondary, refine, step, context, default_steps);
     if (pair_rest_in_order) {
@@ -313,7 +376,6 @@ bool FindFixedPointsInGroups(
 
   // Not for the whole binary: every function gets its turn with the next step
   // anyway.
-  const bool handed_a_group = &flow_graphs_1 != &context.primary_flow_graphs_;
   if (forward_non_candidates && handed_a_group && !matching_steps.empty()) {
     FlowGraphs rest_1, rest_2;
     for (FlowGraph* graph : flow_graphs_1) {

@@ -234,6 +234,17 @@ class CallGraph {
         std::make_unique<PageRegisterEffects>(std::move(effects));
   }
 
+  // What the strings add up to that each instruction of this binary refers
+  // to, by the index of the instruction in the export, see
+  // FlowGraph::Read(). Null until set.
+  const StringReferenceHashes* string_reference_hashes() const {
+    return string_reference_hashes_.get();
+  }
+  void set_string_reference_hashes(StringReferenceHashes hashes) {
+    string_reference_hashes_ =
+        std::make_unique<StringReferenceHashes>(std::move(hashes));
+  }
+
   CommentsByOperatorId& comments() { return comments_; }
   const CommentsByOperatorId& comments() const { return comments_; }
 
@@ -259,6 +270,7 @@ class CallGraph {
   std::string exe_hash_;
   CommentsByOperatorId comments_;
   std::unique_ptr<PageRegisterEffects> page_register_effects_;
+  std::unique_ptr<StringReferenceHashes> string_reference_hashes_;
   // The functions with a real name by the hash of the raw name, built when
   // GetNameKey() first needs it.
   mutable std::unique_ptr<absl::flat_hash_map<uint64_t, Vertex>> real_names_;

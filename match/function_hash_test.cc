@@ -55,9 +55,11 @@ FunctionBuilder MakeFunction(Address entry_point, const char* name,
 
 class FunctionHashTest : public ::testing::Test {
  protected:
+  // With `as_group`, the functions are handed to the step the way the callers
+  // or callees of a match are, as opposed to the whole binary.
   template <typename StepT>
-  std::map<Address, Address> Match(DiffBinary& primary,
-                                   DiffBinary& secondary) {
+  std::map<Address, Address> Match(DiffBinary& primary, DiffBinary& secondary,
+                                   bool as_group = false) {
     FixedPoints fixed_points;
     MatchingContext context(primary.call_graph, secondary.call_graph,
                             primary.flow_graphs, secondary.flow_graphs,
@@ -65,10 +67,13 @@ class FunctionHashTest : public ::testing::Test {
     StepT step;
     MatchingSteps steps = {&step};
     MatchingStepsFlowGraph basic_block_steps;
+    FlowGraphs group_1 = primary.flow_graphs;
+    FlowGraphs group_2 = secondary.flow_graphs;
     step.FindFixedPoints(/*primary_parent=*/nullptr,
-                         /*secondary_parent=*/nullptr, primary.flow_graphs,
-                         secondary.flow_graphs, context, steps,
-                         basic_block_steps);
+                         /*secondary_parent=*/nullptr,
+                         as_group ? group_1 : primary.flow_graphs,
+                         as_group ? group_2 : secondary.flow_graphs, context,
+                         steps, basic_block_steps);
     std::map<Address, Address> matches;
     for (const FixedPoint& fixed_point : fixed_points) {
       matches[fixed_point.GetPrimary()->GetEntryPointAddress()] =
@@ -162,6 +167,46 @@ TEST_F(FunctionHashTest, PairsIndistinguishableCopiesInAddressOrder) {
               ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
   EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
               ElementsAre(Pair(0x1000, 0x5000), Pair(0x2000, 0x6000)));
+}
+
+// Copies of the same code are told apart by the strings they refer to before
+// their order is. What refers to strings that no copy on the other side
+// refers to is paired with what is left.
+TEST_F(FunctionHashTest, CopiesArePairedByTheStringsTheyReferTo) {
+  auto primary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeFunction(0x1000, "a", 7).SetStringReferences(11),
+                         MakeFunction(0x2000, "b", 7).SetStringReferences(12),
+                         MakeFunction(0x3000, "c", 7).SetStringReferences(13)})
+          .Build(cache_);
+  auto secondary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeFunction(0x5000, "a", 7).SetStringReferences(12),
+                         MakeFunction(0x6000, "b", 7).SetStringReferences(13),
+                         MakeFunction(0x7000, "c", 7).SetStringReferences(14)})
+          .Build(cache_);
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x7000), Pair(0x2000, 0x5000),
+                          Pair(0x3000, 0x6000)));
+}
+
+// The only two functions with some code among the callers or callees of a
+// match are not taken for each other if they refer to different strings. Each
+// may have its like elsewhere in the binary, where the code alone decides.
+TEST_F(FunctionHashTest, DifferentStringsKeepTheOnlyTwoOfAGroupApart) {
+  auto primary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeFunction(0x1000, "a", 7).SetStringReferences(11)})
+          .Build(cache_);
+  auto secondary =
+      DiffBinaryBuilder()
+          .AddFunctions({MakeFunction(0x5000, "a", 7).SetStringReferences(12)})
+          .Build(cache_);
+  EXPECT_THAT(
+      Match<MatchingStepHash>(*primary, *secondary, /*as_group=*/true),
+      IsEmpty());
+  EXPECT_THAT(Match<MatchingStepHash>(*primary, *secondary),
+              ElementsAre(Pair(0x1000, 0x5000)));
 }
 
 // A function is not matched to a function with another real name while its

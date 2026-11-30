@@ -254,6 +254,10 @@ bool FindFixedPoints(const FlowGraph* primary_parent,
 // little doubt, such as the same code or the same name, so that the worst
 // that happens is that one copy is taken for another.
 //
+// Before any of that, a function is paired with the one that refers to the
+// same strings if no other function of either group does, and before pairing
+// in address order, functions that refer to the same strings go first.
+//
 // With `pair_rest_in_order`, what `refine` tells apart is paired in address
 // order as well, for a feature that says the functions are the same one
 // whatever `refine` makes of them.

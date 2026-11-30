@@ -217,7 +217,9 @@ class FlowGraph {
   uint8_t GetFlags(const Edge& edge) const;
   void SetFlags(const Edge& edge, uint8_t flags);
 
-  // Get the string reference hash for a vertex or the whole function.
+  // Get the string reference hash for a vertex or the whole function: what
+  // the strings add up to that its instructions refer to, each string counted
+  // once. For the function, 1 if it refers to no strings.
   uint32_t GetStringReferences(Vertex vertex) const;
   uint32_t GetStringReferences() const;
 

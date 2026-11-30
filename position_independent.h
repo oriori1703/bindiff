@@ -43,6 +43,10 @@ struct PageRegisterEffect {
 };
 using PageRegisterEffects = absl::flat_hash_map<Address, PageRegisterEffect>;
 
+// What the strings add up to that an instruction refers to, by the index of
+// the instruction in the export. Instructions that refer to none are absent.
+using StringReferenceHashes = absl::flat_hash_map<int32_t, uint32_t>;
+
 // Rewrites the bytes of a function's instructions so that they no longer
 // depend on where the function or the code and data it refers to were placed.
 // Unchanged code then has the same bytes in two builds of a binary, which raw

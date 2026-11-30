@@ -75,6 +75,8 @@ constexpr uint32_t kLdrX0Literal = 0x58000800;
 struct TestInstruction {
   const char* mnemonic;
   std::vector<uint32_t> words;
+  // The strings that the instruction refers to.
+  std::vector<const char*> strings = {};
 };
 using TestBasicBlock = std::vector<TestInstruction>;
 struct TestEdge {
@@ -104,6 +106,12 @@ class LoadedFunction {
             mnemonics.emplace(instruction.mnemonic, proto.mnemonic_size());
         if (inserted) {
           proto.add_mnemonic()->set_name(instruction.mnemonic);
+        }
+        for (const char* string : instruction.strings) {
+          auto* reference = proto.add_string_reference();
+          reference->set_instruction_index(proto.instruction_size());
+          reference->set_string_table_index(proto.string_table_size());
+          proto.add_string_table(string);
         }
         auto* proto_instruction = proto.add_instruction();
         proto_instruction->set_address(address);
@@ -233,6 +241,26 @@ TEST(FlowGraphFromProtoTest, LinkerEncodingsOfAnAddressAreTheSameCode) {
   LoadedFunction other({{{"MOV", {kMovX0X1}}, {"RET", {kRet}}}}, {});
   EXPECT_NE(far->GetHash(), other->GetHash());
   EXPECT_NE(far->GetPrime(), other->GetPrime());
+}
+
+// A function goes by the strings that its instructions refer to, each string
+// once however many of the instructions that form its address refer to it.
+TEST(FlowGraphFromProtoTest, ReadsTheStringsAFunctionRefersTo) {
+  LoadedFunction none({{{"ADRL", {kAdrpX8, kAddX8X8}}, {"RET", {kRet}}}}, {});
+  EXPECT_EQ(none->GetStringReferences(), 1);
+
+  LoadedFunction one(
+      {{{"ADRL", {kAdrpX8, kAddX8X8}, {"one"}}, {"RET", {kRet}}}}, {});
+  LoadedFunction other(
+      {{{"ADRL", {kAdrpX8, kAddX8X8}, {"other"}}, {"RET", {kRet}}}}, {});
+  LoadedFunction near_(
+      {{{"ADR", {kAdrX8}, {"one"}}, {"NOP", {kNop}, {"one"}}, {"RET", {kRet}}}},
+      {});
+  EXPECT_GT(one->GetStringReferences(), 1);
+  EXPECT_NE(one->GetStringReferences(), other->GetStringReferences());
+  EXPECT_EQ(one->GetStringReferences(), near_->GetStringReferences());
+  const auto entry = boost::vertex(0, one->GetGraph());
+  EXPECT_EQ(one->GetStringReferences(entry), one->GetStringReferences());
 }
 
 // An instruction that is left out of a comparison still starts its basic

@@ -279,6 +279,7 @@ void MergeFallThroughBasicBlocks(size_t entry_vertex,
     auto& head_info = (*vertices)[head];
     const auto& info = (*vertices)[vertex];
     head_info.prime_ += info.prime_;
+    head_info.string_hash_ += info.string_hash_;
     head_info.call_target_start_ =
         std::min(head_info.call_target_start_, info.call_target_start_);
     (*bytes)[head] += (*bytes)[vertex];
@@ -314,6 +315,28 @@ uint32_t LastWordOf(const std::string& bytes) {
       reinterpret_cast<const uint8_t*>(bytes.data() + bytes.size() - 4);
   return word[0] | word[1] << 8 | word[2] << 16 |
          static_cast<uint32_t>(word[3]) << 24;
+}
+
+// Returns what the strings add up to that each instruction of a binary refers
+// to.
+StringReferenceHashes ComputeStringReferenceHashes(const BinExport2& proto) {
+  StringReferenceHashes hashes;
+  hashes.reserve(proto.string_reference_size());
+  for (const auto& reference : proto.string_reference()) {
+    hashes[reference.instruction_index()] += static_cast<uint32_t>(
+        GetStableHash(proto.string_table(reference.string_table_index())));
+  }
+  return hashes;
+}
+
+// Adds `hash` to `sum` unless it is in `seen` already. The linker may turn the
+// two instructions that form an address into one, and each of the two may
+// refer to the string.
+void AddStringHash(uint32_t hash, std::vector<uint32_t>* seen, uint32_t* sum) {
+  if (std::find(seen->begin(), seen->end(), hash) == seen->end()) {
+    seen->push_back(hash);
+    *sum += hash;
+  }
 }
 
 // Returns what calls of the small functions of a binary do to the registers
@@ -699,9 +722,18 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
 
   flow_graph->prime_ = 0;  // Sum of basic block primes.
 
-  // TODO(cblichmann): We don't export string references (BinDetego doesn't
-  //                   have them, only the IDA plugin).
+  // 1 stands for a function that refers to no strings.
   flow_graph->string_references_ = 1;
+  if (call_graph.string_reference_hashes() == nullptr) {
+    call_graph.set_string_reference_hashes(
+        ComputeStringReferenceHashes(proto));
+  }
+  const StringReferenceHashes& string_hashes =
+      *call_graph.string_reference_hashes();
+  // The hashes that the function and the basic block at hand have counted.
+  std::vector<uint32_t> function_strings;
+  std::vector<uint32_t> basic_block_strings;
+  uint32_t function_string_hash = 0;
 
   Address computed_instruction_address = 0;
   int last_instruction_index = 0;
@@ -758,8 +790,8 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
     // used is VERTEX_LOOPENTRY.
     vertex_info.flags_ = 0;
 
-    // TODO(cblichmann): We don't export string references, see above.
     vertex_info.string_hash_ = 0;
+    basic_block_strings.clear();
     vertex_info.call_target_start_ = std::numeric_limits<uint32_t>::max();
     CHECK(proto_basic_block.instruction_index_size());
     for (int interval_index = 0;
@@ -821,6 +853,16 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
                                                instruction_address, compared_as,
                                                instruction_prime);
 
+        if (!string_hashes.empty()) {
+          const auto found = string_hashes.find(instruction_index);
+          if (found != string_hashes.end()) {
+            AddStringHash(found->second, &basic_block_strings,
+                          &vertex_info.string_hash_);
+            AddStringHash(found->second, &function_strings,
+                          &function_string_hash);
+          }
+        }
+
         if (proto_instruction.call_target_size() > 0 &&
             vertex_info.call_target_start_ ==
                 std::numeric_limits<uint32_t>::max()) {
@@ -856,6 +898,10 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   }
 
   flow_graph->byte_hash_ = GetStableHash(function_bytes);
+  if (!function_strings.empty()) {
+    flow_graph->string_references_ =
+        std::max<uint32_t>(function_string_hash, 2);
+  }
 
   if (!std::is_sorted(temp_addresses.begin(), temp_addresses.end())) {
     return absl::FailedPreconditionError("Basic blocks not sorted by address");
