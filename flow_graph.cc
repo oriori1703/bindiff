@@ -1436,9 +1436,11 @@ bool IsTailCallThroughRegister(const std::string& bytes, size_t start) {
 // Takes 16 off the offsets of what the instructions in `bytes` from `begin`
 // to `end` reach through the stack pointer, which is what an outliner added
 // when it gave them a place on the stack for the return address. Returns
-// false, and leaves the bytes alone, if they use the stack pointer or the
-// frame pointer in a way this does not cover.
-bool UndoStackOffset(std::string* bytes, size_t begin, size_t end) {
+// false, and leaves the bytes alone, if they use the stack pointer in a way
+// this does not cover, or the frame pointer where `frame_pointer_moved` says
+// that it was set to the place of a frame record that goes away as well.
+bool UndoStackOffset(std::string* bytes, size_t begin, size_t end,
+                     bool frame_pointer_moved) {
   std::vector<std::pair<size_t, uint32_t>> changes;
   for (size_t offset = begin; offset + 4 <= end; offset += 4) {
     const uint32_t word = WordAt(*bytes, offset);
@@ -1451,9 +1453,10 @@ bool UndoStackOffset(std::string* bytes, size_t begin, size_t end) {
     const bool register_operands = (word & 0x0E000000) == 0x0A000000;
     const bool immediate_operand = (word & 0x1C000000) == 0x10000000 &&
                                    (word & 0x1F000000) != 0x10000000;
-    if (((load_or_store || register_operands || immediate_operand) &&
-         (rd == 29 || rn == 29)) ||
-        ((load_or_store || register_operands) && rm == 29)) {
+    if (frame_pointer_moved &&
+        (((load_or_store || register_operands || immediate_operand) &&
+          (rd == 29 || rn == 29)) ||
+         ((load_or_store || register_operands) && rm == 29))) {
       return false;
     }
     if ((word & 0x3B000000) == 0x39000000) {  // Load/store, unsigned offset
@@ -1518,10 +1521,12 @@ bool UndoStackOffset(std::string* bytes, size_t begin, size_t end) {
 void RemoveReturnAddressSave(std::string* bytes, size_t start) {
   size_t save_size = 0;
   uint32_t restore = 0;
+  bool frame_record = false;
   if (WordAt(*bytes, start) == kPushFrame &&
       WordAt(*bytes, start + 4) == kSetFramePointer) {
     save_size = 8;
     restore = kPopFrame;
+    frame_record = true;
   } else if (WordAt(*bytes, start) == kPushLinkRegister) {
     save_size = 4;
     restore = kPopLinkRegister;
@@ -1533,7 +1538,7 @@ void RemoveReturnAddressSave(std::string* bytes, size_t start) {
     if (WordAt(*bytes, offset) != restore) {
       continue;
     }
-    if (UndoStackOffset(bytes, start + save_size, offset)) {
+    if (UndoStackOffset(bytes, start + save_size, offset, frame_record)) {
       bytes->erase(offset, 4);
       bytes->erase(start, save_size);
     }
@@ -1622,7 +1627,8 @@ void FlowGraph::AppendInlined(int depth, bool as_callee,
     if (transfer.call && callee_start >= start + 4 &&
         WordAt(*out, callee_start - 4) == kPushLinkRegister &&
         WordAt(raw_bytes_, position) == kPopLinkRegister &&
-        UndoStackOffset(out, callee_start, out->size())) {
+        UndoStackOffset(out, callee_start, out->size(),
+                        /*frame_pointer_moved=*/false)) {
       remove_around(callee_start);
     }
   }

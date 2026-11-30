@@ -554,6 +554,32 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
   EXPECT_NE(stack_elsewhere.at(0x1000).GetHashWithInlinedCallees(),
             stack_in_place.at(0x1000).GetHashWithInlinedCallees());
 
+  // Pushing the return address alone leaves the frame pointer where it was,
+  // so what a fragment reaches through it is the same in place. A frame
+  // record of its own moves the frame pointer.
+  constexpr uint32_t kLdurX0X29 = 0xF85F83A0;  // LDUR X0, [X29, #-8]
+  LoadedBinary frame_pointer_in_place(
+      {{0x1000, {kLdurX0X29, kBlrX22, kAddX0, kRet}}});
+  LoadedBinary frame_pointer_pushed_lr(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000, {kPushLr, kLdurX0X29, kBlrX22, kPopLr, kRet}}});
+  LoadedBinary frame_pointer_pushed_at_call(
+      {{0x1000, {kPushLr, BlTo(0x1004, 0x5000), kPopLr, kAddX0, kRet}},
+       {0x5000, {kLdurX0X29, kBlrX22, kRet}}});
+  LoadedBinary frame_pointer_frame_record(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000,
+        {kPushFrame, kMovX29Sp, kLdurX0X29, kBlrX22, kPopFrame, kRet}}});
+  const uint64_t frame_pointer_hash =
+      frame_pointer_in_place.at(0x1000).GetHashWithInlinedCallees();
+  EXPECT_EQ(frame_pointer_pushed_lr.at(0x1000).GetHashWithInlinedCallees(),
+            frame_pointer_hash);
+  EXPECT_EQ(
+      frame_pointer_pushed_at_call.at(0x1000).GetHashWithInlinedCallees(),
+      frame_pointer_hash);
+  EXPECT_NE(frame_pointer_frame_record.at(0x1000).GetHashWithInlinedCallees(),
+            frame_pointer_hash);
+
   // The copy of the return address is used for something else afterwards: it
   // is not there just for the call.
   constexpr uint32_t kMovX0X1 = 0xAA0103E0;
