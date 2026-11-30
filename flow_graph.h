@@ -322,6 +322,10 @@ class FlowGraph {
     size_t bytes;
     bool exceeded = false;
   };
+  // The function a call of this one ends up in: this function, unless it is
+  // nothing but a jump to a fixed address, as the linker puts between a
+  // branch and a target that is out of its reach (ADRP, ADD, BR).
+  const FlowGraph* ThroughJumpThunks() const;
   // Appends the instruction bytes with small callees put in place. With
   // `as_callee` what ends the function is left out or adjusted, so that the
   // result can stand in for a call to this function. `block_starts`, if

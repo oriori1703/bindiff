@@ -353,6 +353,7 @@ PageRegisterEffects ComputePageRegisterEffects(const BinExport2& proto) {
     size_t size = 0;
     Address next_address = 0;
     std::string last_bytes;
+    std::string tail;  // The last three instruction words
     Address address = 0;
     for (int block = 0; block < num_blocks && one_run; ++block) {
       for (const auto& range : ranges(flow_graph.basic_block_index(block))) {
@@ -372,6 +373,10 @@ PageRegisterEffects ComputePageRegisterEffects(const BinExport2& proto) {
           size += instruction.raw_bytes().size();
           next_address = instruction_address + instruction.raw_bytes().size();
           last_bytes = instruction.raw_bytes();
+          tail += last_bytes;
+          if (tail.size() > 12) {
+            tail.erase(0, tail.size() - 12);
+          }
         }
       }
     }
@@ -388,6 +393,22 @@ PageRegisterEffects ComputePageRegisterEffects(const BinExport2& proto) {
         const int64_t offset =
             static_cast<int64_t>((last & 0x03FFFFFF) ^ 0x02000000) - 0x02000000;
         leaves_for = next_address - 4 + 4 * offset;
+      } else if (leaves && tail.size() == 12) {
+        // ADRP Xr, page; ADD Xr, Xr, #offset; BR Xr is a jump to a fixed
+        // address as well, see FlowGraph::ThroughJumpThunks().
+        const uint32_t page = LastWordOf(tail.substr(0, 4));
+        const uint32_t offset = LastWordOf(tail.substr(0, 8));
+        const uint32_t reg = (last >> 5) & 0x1F;
+        if ((page & 0x9F00001F) == (0x90000000 | reg) &&
+            (offset & 0xFFC003FF) == (0x91000000 | reg << 5 | reg)) {
+          const int64_t pages =
+              static_cast<int64_t>(
+                  ((((page >> 5) & 0x7FFFF) << 2 | ((page >> 29) & 3)) ^
+                   0x100000)) -
+              0x100000;
+          leaves_for = ((next_address - 12) & ~Address{0xFFF}) + pages * 4096 +
+                       ((offset >> 10) & 0xFFF);
+        }
       }
       functions.push_back({address, &flow_graph, leaves, leaves_for});
     }
@@ -1565,6 +1586,39 @@ bool FlowGraph::IsInlineCandidate() const {
           FindReturnAddressCopy(raw_bytes_, 0) != std::string::npos);
 }
 
+const FlowGraph* FlowGraph::ThroughJumpThunks() const {
+  const FlowGraph* function = this;
+  for (int i = 0; i < 4; ++i) {
+    const std::string& bytes = function->raw_bytes_;
+    if (bytes.size() != 12) {
+      break;
+    }
+    const uint32_t page = WordAt(bytes, 0);
+    const uint32_t offset = WordAt(bytes, 4);
+    const uint32_t reg = page & 0x1F;
+    // ADRP Xr, page; ADD Xr, Xr, #offset; BR Xr
+    if ((page & 0x9F000000) != 0x90000000 ||
+        (offset & 0xFFC00000) != 0x91000000 || (offset & 0x1F) != reg ||
+        ((offset >> 5) & 0x1F) != reg ||
+        WordAt(bytes, 8) != (0xD61F0000 | reg << 5)) {
+      break;
+    }
+    const int64_t pages =
+        static_cast<int64_t>(
+            ((((page >> 5) & 0x7FFFF) << 2 | ((page >> 29) & 3)) ^ 0x100000)) -
+        0x100000;
+    const Address destination =
+        (function->entry_point_address_ & ~Address{0xFFF}) + pages * 4096 +
+        ((offset >> 10) & 0xFFF);
+    const FlowGraph* next = call_graph_->GetFlowGraph(destination);
+    if (next == nullptr || next == function) {
+      break;
+    }
+    function = next;
+  }
+  return function;
+}
+
 void FlowGraph::AppendInlined(int depth, bool as_callee,
                               InlineBudget* budget, std::string* out,
                               std::vector<BlockStart>* block_starts) const {
@@ -1587,6 +1641,9 @@ void FlowGraph::AppendInlined(int depth, bool as_callee,
   };
   for (const Transfer& transfer : transfers_) {
     const FlowGraph* target = call_graph_->GetFlowGraph(transfer.target);
+    if (target != nullptr) {
+      target = target->ThroughJumpThunks();
+    }
     if (target == nullptr || target == this || !target->IsInlineCandidate()) {
       continue;
     }

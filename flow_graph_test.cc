@@ -538,6 +538,33 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
   EXPECT_NE(uses_register.at(0x1000).GetHashWithInlinedCallees(),
             uses_register_in_place.at(0x1000).GetHashWithInlinedCallees());
 
+  // A jump that does not reach its target goes through a thunk the linker
+  // made: ADRP X16; ADD X16, X16, #0x10; BR X16, here to 0x9010.
+  constexpr uint32_t kAdrpX16TwoPages = 0xD0000010;
+  constexpr uint32_t kAddX16X16 = 0x91004210;
+  constexpr uint32_t kBrX16 = 0xD61F0200;
+  LoadedBinary through_thunk(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000, {kLdrX0X0, BTo(0x5004, 0x7000)}},
+       {0x7000, {kAdrpX16TwoPages, kAddX16X16, kBrX16}},
+       {0x9010, {kMovX0X1, kRet}}});
+  LoadedBinary without_thunk(
+      {{0x1000, {kLdrX0X0, kMovX0X1, kAddX0, kRet}}});
+  LoadedBinary other_target(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x5000, {kLdrX0X0, BTo(0x5004, 0x7000)}},
+       {0x7000, {kAdrpX16TwoPages, kAddX16X16, kBrX16}},
+       {0x9010, {kAddX0, kRet}}});
+  EXPECT_EQ(through_thunk.at(0x1000).GetHashWithInlinedCallees(),
+            without_thunk.at(0x1000).GetHashWithInlinedCallees());
+  EXPECT_NE(through_thunk.at(0x1000).GetHashWithInlinedCallees(),
+            other_target.at(0x1000).GetHashWithInlinedCallees());
+  // Without their callees the two with a thunk are the same instructions.
+  EXPECT_EQ(through_thunk.at(0x5000).GetHash(),
+            other_target.at(0x5000).GetHash());
+  EXPECT_NE(through_thunk.at(0x5000).GetHashWithInlinedCallees(),
+            other_target.at(0x5000).GetHashWithInlinedCallees());
+
   // A fragment that reaches into the stack does so 16 bytes further in than
   // the same instructions in place, for the return address it pushed.
   constexpr uint32_t kLdrX0Sp16 = 0xF9400BE0;  // LDR X0, [SP, #16]
@@ -660,6 +687,20 @@ TEST(FlowGraphFromProtoTest, SmallCalleesCanEndPageRegisters) {
             restored(kLdrX0X19Other).at(0x1000).GetHash());
   EXPECT_EQ(restored(kLdrX0X19).at(0x1000).GetHashWithInlinedCallees(),
             restored(kLdrX0X19Other).at(0x1000).GetHashWithInlinedCallees());
+  // The code that overwrites X19 is behind a thunk of the linker: ADRP X16;
+  // ADD X16, X16, #0x10; BR X16, to 0x9010.
+  constexpr uint32_t kAdrpX16TwoPages = 0xD0000010;
+  constexpr uint32_t kAddX16X16 = 0x91004210;
+  constexpr uint32_t kBrX16 = 0xD61F0200;
+  const auto behind_thunk = [&](uint32_t load) {
+    return LoadedBinary(
+        {{0x1000, {kAdrpX19, BlTo(0x1004, 0x5000), load, kRet}},
+         {0x5000, {kMovX1X20, BTo(0x5004, 0x7000)}},
+         {0x7000, {kAdrpX16TwoPages, kAddX16X16, kBrX16}},
+         {0x9010, {kMovX19X0, kRet}}});
+  };
+  EXPECT_NE(behind_thunk(kLdrX0X19).at(0x1000).GetHash(),
+            behind_thunk(kLdrX0X19Other).at(0x1000).GetHash());
   // The fragment leaves X19 alone: still the page.
   EXPECT_EQ(build(kLdrX0X19, kMovX1X20).at(0x1000).GetHash(),
             build(kLdrX0X19Other, kMovX1X20).at(0x1000).GetHash());
