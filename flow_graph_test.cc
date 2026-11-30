@@ -506,6 +506,38 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
   EXPECT_EQ(frame_behind_jump.at(0x1000).GetHashWithInlinedCallees(),
             frame_behind_jump_in_place.at(0x1000).GetHashWithInlinedCallees());
 
+  // The return address is pushed around the call of a fragment by a function
+  // that has not saved it otherwise.
+  LoadedBinary pushed_at_call(
+      {{0x1000, {kPushLr, BlTo(0x1004, 0x5000), kPopLr, kAddX0, kRet}},
+       {0x5000, {kLdrX0X0, kBlrX22, kRet}}});
+  LoadedBinary pushed_at_call_in_place(
+      {{0x1000, {kLdrX0X0, kBlrX22, kAddX0, kRet}}});
+  EXPECT_EQ(pushed_at_call.at(0x1000).GetHashWithInlinedCallees(),
+            pushed_at_call_in_place.at(0x1000).GetHashWithInlinedCallees());
+
+  // Code that restores what its caller saved, the link register among it,
+  // returns through another register that it copied the return address to.
+  constexpr uint32_t kMovX16X30 = 0xAA1E03F0;       // MOV X16, X30
+  constexpr uint32_t kRetX16 = 0xD65F0200;          // RET X16
+  constexpr uint32_t kLdpX29X30Sp16 = 0xA9417BFD;   // LDP X29, X30, [SP, #16]
+  constexpr uint32_t kMovX0X16 = 0xAA1003E0;        // MOV X0, X16
+  LoadedBinary restores_elsewhere(
+      {{0x1000, {kLdrX0X0, BlTo(0x1004, 0x5000), kRet}},
+       {0x5000, {kMovX16X30, kLdpX29X30Sp16, kRetX16}}});
+  LoadedBinary restores_in_place(
+      {{0x1000, {kLdrX0X0, kLdpX29X30Sp16, kRet}}});
+  EXPECT_EQ(restores_elsewhere.at(0x1000).GetHashWithInlinedCallees(),
+            restores_in_place.at(0x1000).GetHashWithInlinedCallees());
+  // The register is used for something else as well: stays a call.
+  LoadedBinary uses_register(
+      {{0x1000, {kLdrX0X0, BlTo(0x1004, 0x5000), kRet}},
+       {0x5000, {kMovX16X30, kMovX0X16, kLdpX29X30Sp16, kRetX16}}});
+  LoadedBinary uses_register_in_place(
+      {{0x1000, {kLdrX0X0, kMovX0X16, kLdpX29X30Sp16, kRet}}});
+  EXPECT_NE(uses_register.at(0x1000).GetHashWithInlinedCallees(),
+            uses_register_in_place.at(0x1000).GetHashWithInlinedCallees());
+
   // A fragment that reaches into the stack does so 16 bytes further in than
   // the same instructions in place, for the return address it pushed.
   constexpr uint32_t kLdrX0Sp16 = 0xF9400BE0;  // LDR X0, [SP, #16]
@@ -589,6 +621,19 @@ TEST(FlowGraphFromProtoTest, SmallCalleesCanEndPageRegisters) {
   EXPECT_NE(
       saved(kLdrX0X19, kAddSp16).at(0x1000).GetHashWithInlinedCallees(),
       saved(kLdrX0X19Other, kAddSp16).at(0x1000).GetHashWithInlinedCallees());
+  // The restore is in code that returns through another register.
+  constexpr uint32_t kMovX16X30 = 0xAA1E03F0;  // MOV X16, X30
+  constexpr uint32_t kRetX16 = 0xD65F0200;     // RET X16
+  const auto restored = [&](uint32_t load) {
+    return LoadedBinary(
+        {{0x1000, {kAdrpX19, BlTo(0x1004, 0x5000), load, kRet}},
+         {0x5000, {kPushX19, kMovX19X0, BTo(0x5008, 0x7000)}},
+         {0x7000, {kMovX16X30, kPopX19, kRetX16}}});
+  };
+  EXPECT_EQ(restored(kLdrX0X19).at(0x1000).GetHash(),
+            restored(kLdrX0X19Other).at(0x1000).GetHash());
+  EXPECT_EQ(restored(kLdrX0X19).at(0x1000).GetHashWithInlinedCallees(),
+            restored(kLdrX0X19Other).at(0x1000).GetHashWithInlinedCallees());
   // The fragment leaves X19 alone: still the page.
   EXPECT_EQ(build(kLdrX0X19, kMovX1X20).at(0x1000).GetHash(),
             build(kLdrX0X19Other, kMovX1X20).at(0x1000).GetHash());

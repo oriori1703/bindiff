@@ -375,7 +375,7 @@ PageRegisterEffects ComputePageRegisterEffects(const BinExport2& proto) {
       continue;
     }
     const uint32_t last = LastWordOf(last_bytes);
-    const bool returns = last == 0xD65F03C0;
+    const bool returns = (last & 0xFFFFFC1F) == 0xD65F0000;  // RET Xn
     const bool leaves = (last & 0xFC000000) == 0x14000000 ||
                         (last & 0xFFFFFC1F) == 0xD61F0000;
     if (returns || leaves) {
@@ -1274,9 +1274,14 @@ uint64_t FlowGraph::GetHash() const { return byte_hash_; }
 namespace {
 
 // How far putting callees in the place of calls goes down the callees of
-// callees, and how many bytes it may add to one function.
+// callees, and how many bytes it may add to one function: this much, and
+// this many for each byte of the function. Where two builds of a function
+// run out at different calls, they no longer compare as the same code, so
+// this has to be more than code that an outliner went over comes to. That
+// adds a few instructions for a call, and most instructions are not calls.
 constexpr int kMaxInlineDepth = 8;
 constexpr size_t kMaxInlinedBytesPerFunction = 4 * 4096;
+constexpr size_t kMaxInlinedBytesPerByte = 8;
 
 constexpr uint32_t kReturn = 0xD65F03C0;
 // What a function that calls another function does around the call, and what
@@ -1306,6 +1311,33 @@ bool IsBranch(uint32_t word) { return (word & 0xFC000000) == 0x14000000; }
 // BR Xn
 bool IsBranchRegister(uint32_t word) {
   return (word & 0xFFFFFC1F) == 0xD61F0000;
+}
+// RET Xn for a register other than the link register. Code that restores
+// the link register of the function that called it has to return like this.
+bool IsReturnThroughRegister(uint32_t word) {
+  return (word & 0xFFFFFC1F) == 0xD65F0000 && word != kReturn;
+}
+
+// For instructions in `bytes` from `start` that end in a return through a
+// register: where they copied the return address to it, with MOV Xn, X30.
+// std::string::npos if they did not, or may have used the register for
+// something else since.
+size_t FindReturnAddressCopy(const std::string& bytes, size_t start) {
+  const uint32_t reg = (LastWord(bytes) >> 5) & 0x1F;
+  const uint32_t copy = 0xAA1E03E0 | reg;
+  for (size_t offset = bytes.size() - 4; offset >= start + 4;) {
+    offset -= 4;
+    const uint32_t word = WordAt(bytes, offset);
+    if (word == copy) {
+      return offset;
+    }
+    // Any of the places an instruction may name a register in.
+    if ((word & 0x1F) == reg || ((word >> 5) & 0x1F) == reg ||
+        ((word >> 10) & 0x1F) == reg || ((word >> 16) & 0x1F) == reg) {
+      return std::string::npos;
+    }
+  }
+  return std::string::npos;
 }
 // MOV Xn, X30, as a function does to keep its return address while it calls
 // code that does not follow the calling convention.
@@ -1518,7 +1550,10 @@ bool FlowGraph::IsInlineCandidate() const {
   }
   const uint32_t last = LastWord(raw_bytes_);
   return last == kReturn || IsBranch(last) ||
-         (IsBranchRegister(last) && IsTailCallThroughRegister(raw_bytes_, 0));
+         (IsBranchRegister(last) &&
+          IsTailCallThroughRegister(raw_bytes_, 0)) ||
+         (IsReturnThroughRegister(last) &&
+          FindReturnAddressCopy(raw_bytes_, 0) != std::string::npos);
 }
 
 void FlowGraph::AppendInlined(int depth, bool as_callee,
@@ -1554,14 +1589,27 @@ void FlowGraph::AppendInlined(int depth, bool as_callee,
     budget->bytes -= target->raw_bytes_.size();
     append_own(transfer.offset);
     position = transfer.offset + 4;
+    // Takes out the instruction before what stands in for the call, and
+    // skips the one after it.
+    const auto remove_around = [&](size_t callee_start) {
+      out->erase(callee_start - 4, 4);
+      position += 4;
+      if (block_starts != nullptr) {
+        for (auto block = block_starts->rbegin();
+             block != block_starts->rend() &&
+             block->offset > callee_start - 4;
+             ++block) {
+          block->offset -= 4;
+        }
+      }
+    };
     // A return address kept in another register around the call is not kept
     // around the instructions that take the place of the call.
     if (transfer.call && out->size() >= start + 4 &&
         IsSaveLinkRegister(LastWord(*out)) &&
         IsRestoreLinkRegister(WordAt(raw_bytes_, position), LastWord(*out)) &&
         IsDeadFrom(raw_bytes_, position + 4, LastWord(*out) & 0x1F)) {
-      out->resize(out->size() - 4);
-      position += 4;
+      remove_around(out->size());
     }
     // In place of a call the callee without its return, in place of a branch
     // all of it.
@@ -1569,6 +1617,14 @@ void FlowGraph::AppendInlined(int depth, bool as_callee,
     target->AppendInlined(depth + 1, /*as_callee=*/transfer.call, budget, out,
                           nullptr);
     RemoveReturnAddressSave(out, callee_start);
+    // Nor is one that was pushed for the call and popped after it. The
+    // callee reaches 16 bytes further into the stack because of it.
+    if (transfer.call && callee_start >= start + 4 &&
+        WordAt(*out, callee_start - 4) == kPushLinkRegister &&
+        WordAt(raw_bytes_, position) == kPopLinkRegister &&
+        UndoStackOffset(out, callee_start, out->size())) {
+      remove_around(callee_start);
+    }
   }
   append_own(raw_bytes_.size());
 
@@ -1585,6 +1641,13 @@ void FlowGraph::AppendInlined(int depth, bool as_callee,
   } else if (IsBranchRegister(last)) {
     // Likewise, BR into BLR.
     (*out)[out->size() - 2] |= static_cast<char>(0x20);
+  } else if (IsReturnThroughRegister(last)) {
+    // The return goes with the copy of the return address it uses.
+    const size_t copy = FindReturnAddressCopy(*out, start);
+    if (copy != std::string::npos) {
+      out->resize(out->size() - 4);
+      out->erase(copy, 4);
+    }
   }
 }
 
@@ -1592,7 +1655,8 @@ std::string FlowGraph::GetInlinedBytes() const {
   std::string inlined;
   inlined.reserve(raw_bytes_.size());
   std::vector<BlockStart> block_starts;
-  InlineBudget budget = {kMaxInlinedBytesPerFunction};
+  InlineBudget budget = {kMaxInlinedBytesPerFunction +
+                         kMaxInlinedBytesPerByte * raw_bytes_.size()};
   AppendInlined(0, /*as_callee=*/false, &budget, &inlined, &block_starts);
   inlined_complete_ = !budget.exceeded;
   // Make the bytes position independent only now. An address can be put
