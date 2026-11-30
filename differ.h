@@ -91,6 +91,24 @@ FunctionsComparedInPlace FindFunctionsComparedInPlace(
 std::vector<std::pair<Address, Address>> FindMatchesDifferingInPlace(
     const FixedPoints& fixed_points);
 
+// A small callee of each function of a match that
+// FindMatchesDifferingInPlace() lists, the two matched with each other and
+// different in their code.
+struct CalleesDifferingInPlace {
+  Address primary;
+  Address secondary;
+  Address primary_callee;
+  Address secondary_callee;
+};
+
+// Returns those callees for the matches that differ in nothing else. Such a
+// match says nothing that the matches of its callees do not say, as long as
+// those are looked at. Matches that also differ where the two functions call
+// code that was not matched with each other are left out, with all of their
+// callees. Call after Diff().
+std::vector<CalleesDifferingInPlace> FindCalleesDifferingInPlace(
+    const FixedPoints& fixed_points);
+
 // Removes all fixed point assignments from flow graphs so they can be used
 // again for a different comparison.
 void ResetMatches(FlowGraphs* absl_nonnull flow_graphs);

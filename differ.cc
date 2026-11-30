@@ -22,6 +22,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "third_party/absl/base/nullability.h"
@@ -637,22 +638,95 @@ FunctionsComparedInPlace FindFunctionsComparedInPlace(
   return result;
 }
 
+namespace {
+
+// The same code, and different code once small callees are in place.
+bool DiffersInPlace(const FlowGraph& primary, const FlowGraph& secondary) {
+  return primary.HasPositionIndependentHash() &&
+         secondary.HasPositionIndependentHash() &&
+         primary.GetHash() == secondary.GetHash() &&
+         primary.GetHashWithInlinedCallees() !=
+             secondary.GetHashWithInlinedCallees();
+}
+
+// Whether the instructions of `target` may stand in for a call of it in
+// `caller`.
+bool MayBeInPlace(const FlowGraph* target, const FlowGraph& caller) {
+  return target != nullptr && target != &caller && target->IsInlineCandidate();
+}
+
+}  // namespace
+
 std::vector<std::pair<Address, Address>> FindMatchesDifferingInPlace(
     const FixedPoints& fixed_points) {
   std::vector<std::pair<Address, Address>> result;
   for (const FixedPoint& fixed_point : fixed_points) {
     const FlowGraph& primary = *fixed_point.GetPrimary();
     const FlowGraph& secondary = *fixed_point.GetSecondary();
-    if (primary.HasPositionIndependentHash() &&
-        secondary.HasPositionIndependentHash() &&
-        primary.GetHash() == secondary.GetHash() &&
-        primary.GetHashWithInlinedCallees() !=
-            secondary.GetHashWithInlinedCallees()) {
+    if (DiffersInPlace(primary, secondary)) {
       result.emplace_back(primary.GetEntryPointAddress(),
                           secondary.GetEntryPointAddress());
     }
   }
   std::sort(result.begin(), result.end());
+  return result;
+}
+
+std::vector<CalleesDifferingInPlace> FindCalleesDifferingInPlace(
+    const FixedPoints& fixed_points) {
+  std::vector<CalleesDifferingInPlace> result;
+  for (const FixedPoint& fixed_point : fixed_points) {
+    const FlowGraph& primary = *fixed_point.GetPrimary();
+    const FlowGraph& secondary = *fixed_point.GetSecondary();
+    if (!DiffersInPlace(primary, secondary)) {
+      continue;
+    }
+    // The same code calls and jumps at the same places.
+    const auto targets1 = primary.GetTransferTargets();
+    const auto targets2 = secondary.GetTransferTargets();
+    bool all_matched = targets1.size() == targets2.size();
+    std::vector<std::pair<Address, Address>> callees;
+    for (size_t i = 0; all_matched && i < targets1.size(); ++i) {
+      const FlowGraph* target1 = targets1[i].target;
+      const FlowGraph* target2 = targets2[i].target;
+      const bool in_place1 = MayBeInPlace(target1, primary);
+      const bool in_place2 = MayBeInPlace(target2, secondary);
+      if (targets1[i].offset != targets2[i].offset) {
+        all_matched = false;
+      } else if (!in_place1 && !in_place2) {
+        // A call on both sides, whatever it is a call of.
+      } else if (target1 == nullptr || target2 == nullptr) {
+        all_matched = false;
+      } else if (in_place1 && in_place2 &&
+                 target1->GetHashWithInlinedCallees() ==
+                     target2->GetHashWithInlinedCallees()) {
+        // The same code.
+      } else if (target1->GetFixedPoint() != nullptr &&
+                 target1->GetFixedPoint()->GetSecondary() == target2) {
+        callees.emplace_back(target1->GetEntryPointAddress(),
+                             target2->GetEntryPointAddress());
+      } else {
+        all_matched = false;
+      }
+    }
+    if (!all_matched) {
+      continue;
+    }
+    std::sort(callees.begin(), callees.end());
+    callees.erase(std::unique(callees.begin(), callees.end()), callees.end());
+    for (const auto& [callee1, callee2] : callees) {
+      result.push_back({primary.GetEntryPointAddress(),
+                        secondary.GetEntryPointAddress(), callee1, callee2});
+    }
+  }
+  std::sort(result.begin(), result.end(),
+            [](const CalleesDifferingInPlace& one,
+               const CalleesDifferingInPlace& two) {
+              return std::tie(one.primary, one.secondary, one.primary_callee,
+                              one.secondary_callee) <
+                     std::tie(two.primary, two.secondary, two.primary_callee,
+                              two.secondary_callee);
+            });
   return result;
 }
 

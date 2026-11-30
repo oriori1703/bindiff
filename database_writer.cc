@@ -337,6 +337,17 @@ absl::Status DatabaseWriter::PrepareDatabase() {
                         "address2 BIGINT,"
                         "UNIQUE(address1, address2)"
                         ")"));
+  // For the matches of inlineddifference that differ in nothing but small
+  // callees matched with each other: those callees, see
+  // FindCalleesDifferingInPlace().
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("CREATE TABLE inlineddifferencecallee ("
+                        "address1 BIGINT,"
+                        "address2 BIGINT,"
+                        "callee1 BIGINT,"
+                        "callee2 BIGINT,"
+                        "UNIQUE(address1, address2, callee1, callee2)"
+                        ")"));
   return absl::OkStatus();
 }
 
@@ -351,6 +362,19 @@ absl::Status DatabaseWriter::WriteMatchesDifferingInPlace(
     ABSL_RETURN_IF_ERROR(
         statement.BindInt64(primary).BindInt64(secondary).Execute());
     statement.Reset();
+  }
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement callee_statement,
+      database_.Statement("INSERT INTO inlineddifferencecallee VALUES "
+                          "(:address1,:address2,:callee1,:callee2)"));
+  for (const CalleesDifferingInPlace& row :
+       FindCalleesDifferingInPlace(fixed_points)) {
+    ABSL_RETURN_IF_ERROR(callee_statement.BindInt64(row.primary)
+                             .BindInt64(row.secondary)
+                             .BindInt64(row.primary_callee)
+                             .BindInt64(row.secondary_callee)
+                             .Execute());
+    callee_statement.Reset();
   }
   return absl::OkStatus();
 }

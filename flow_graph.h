@@ -273,6 +273,16 @@ class FlowGraph {
   // because there were too many of them.
   bool HasAllSmallCalleesInPlace() const;
 
+  // What a single instruction of this function calls or jumps to outside of
+  // it, in the order of those instructions: where in the function's bytes
+  // the instruction is, and the function it ends up in, null if that is none
+  // of the binary. Only available with a position independent hash.
+  struct TransferTarget {
+    uint32_t offset;
+    const FlowGraph* target;
+  };
+  std::vector<TransferTarget> GetTransferTargets() const;
+
   // The words of the bytes that GetHashWithInlinedCallees() is the hash of,
   // sorted, for telling how much two functions have in common. Empty without
   // a position independent hash.

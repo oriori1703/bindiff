@@ -897,6 +897,54 @@ TEST(MatchesDifferingInPlaceTest, FindsMatchesWhoseFragmentsDiffer) {
               ::testing::ElementsAre(::testing::Pair(0x1000, 0x1000)));
 }
 
+// A match that differs in nothing but callees that were matched with each
+// other is listed with those callees.
+TEST(MatchesDifferingInPlaceTest, FindsTheMatchedCalleesThatDiffer) {
+  constexpr uint32_t kAddX0 = 0x91004260;    // ADD X0, X19, #0x10
+  constexpr uint32_t kLdrX0X0 = 0xF9400000;  // LDR X0, [X0]
+  constexpr uint32_t kMovX0X1 = 0xAA0103E0;  // MOV X0, X1
+  // The first function calls one fragment that differs, the second that one
+  // and another that differs.
+  LoadedBinary primary(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x2000, {BlTo(0x2000, 0x5000), BlTo(0x2004, 0x6000), kRet}},
+       {0x5000, {kLdrX0X0, kRet}},
+       {0x6000, {kLdrX0X0, kLdrX0X0, kRet}}});
+  LoadedBinary secondary(
+      {{0x1000, {BlTo(0x1000, 0x5000), kAddX0, kRet}},
+       {0x2000, {BlTo(0x2000, 0x5000), BlTo(0x2004, 0x6000), kRet}},
+       {0x5000, {kMovX0X1, kRet}},
+       {0x6000, {kMovX0X1, kMovX0X1, kRet}}});
+  FixedPoints fixed_points;
+  const auto match = [&](Address address) {
+    const auto [fixed_point, is_new] = fixed_points.emplace(
+        primary.mutable_at(address), secondary.mutable_at(address), "test");
+    ASSERT_TRUE(is_new);
+    auto* stored = const_cast<FixedPoint*>(&*fixed_point);
+    primary.mutable_at(address)->SetFixedPoint(stored);
+    secondary.mutable_at(address)->SetFixedPoint(stored);
+  };
+  match(0x1000);
+  match(0x2000);
+  // Nothing says that the fragments are each other's counterpart.
+  EXPECT_THAT(FindCalleesDifferingInPlace(fixed_points), ::testing::IsEmpty());
+
+  match(0x5000);
+  const auto callees = FindCalleesDifferingInPlace(fixed_points);
+  ASSERT_EQ(callees.size(), 1);
+  EXPECT_EQ(callees[0].primary, 0x1000);
+  EXPECT_EQ(callees[0].secondary, 0x1000);
+  EXPECT_EQ(callees[0].primary_callee, 0x5000);
+  EXPECT_EQ(callees[0].secondary_callee, 0x5000);
+
+  match(0x6000);
+  EXPECT_EQ(FindCalleesDifferingInPlace(fixed_points).size(), 3);
+  primary.mutable_at(0x1000)->ResetMatches();
+  primary.mutable_at(0x2000)->ResetMatches();
+  primary.mutable_at(0x5000)->ResetMatches();
+  primary.mutable_at(0x6000)->ResetMatches();
+}
+
 TEST(CodeSimilarityTest, CountsSharedWords) {
   EXPECT_EQ(GetWordSimilarity({1, 2, 3, 4}, {1, 2, 3, 4}), 1.0);
   EXPECT_EQ(GetWordSimilarity({1, 2, 3, 4}, {5, 6, 7, 8}), 0.0);

@@ -1768,6 +1768,20 @@ void FlowGraph::AppendInlined(int depth, bool as_callee,
   }
 }
 
+std::vector<FlowGraph::TransferTarget> FlowGraph::GetTransferTargets()
+    const {
+  std::vector<TransferTarget> result;
+  result.reserve(transfers_.size());
+  for (const Transfer& transfer : transfers_) {
+    const FlowGraph* target = call_graph_->GetFlowGraph(transfer.target);
+    if (target != nullptr) {
+      target = target->ThroughJumpThunks();
+    }
+    result.push_back({transfer.offset, target});
+  }
+  return result;
+}
+
 std::string FlowGraph::GetInlinedBytes() const {
   std::string inlined;
   inlined.reserve(raw_bytes_.size());
