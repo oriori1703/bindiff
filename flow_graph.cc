@@ -829,28 +829,41 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
         if (encoded.branch_target) {
           direct_branches.push_back(*encoded.branch_target);
         }
-        if (proto_instruction.raw_bytes().size() == 4 &&
-            (encoded.call_target ||
-             (encoded.branch_target && encoded.unconditional))) {
+        // A jump to the next instruction does nothing where no function
+        // starts there. The code behind it is then part of this function,
+        // and where the linker placed that code elsewhere, it is a function
+        // that this one leaves for: the same code once that is in place.
+        const bool jumps_to_next =
+            flow_graph->position_independent_ &&
+            proto_instruction.raw_bytes().size() == 4 &&
+            encoded.unconditional && encoded.branch_target &&
+            *encoded.branch_target == instruction_address + 4 &&
+            call_graph.GetVertex(*encoded.branch_target) ==
+                CallGraph::kInvalidVertex;
+        if (jumps_to_next) {
+          basic_block_bytes.resize(basic_block_bytes.size() - 4);
+        } else if (proto_instruction.raw_bytes().size() == 4 &&
+                   (encoded.call_target ||
+                    (encoded.branch_target && encoded.unconditional))) {
           transfers.push_back(
               {static_cast<uint32_t>(function_raw_bytes.size()),
                encoded.call_target.has_value(),
                encoded.call_target ? *encoded.call_target
                                    : *encoded.branch_target});
         }
-        if (flow_graph->position_independent_) {
+        if (flow_graph->position_independent_ && !jumps_to_next) {
           function_raw_bytes += proto_instruction.raw_bytes();
         }
         using Kind = PositionIndependentEncoder::Kind;
-        if (encoded.kind == Kind::kElided) {
+        if (encoded.kind == Kind::kElided || jumps_to_next) {
           elided_instructions.push_back(flow_graph->instructions_.size());
         }
         // The instruction cache maps a prime back to one mnemonic, so these
         // go by the name their prime was made from.
         const std::string& compared_as =
-            encoded.kind == Kind::kAddress  ? kAddressMnemonic
-            : encoded.kind == Kind::kElided ? kElidedMnemonic
-                                            : mnemonic;
+            encoded.kind == Kind::kAddress                    ? kAddressMnemonic
+            : encoded.kind == Kind::kElided || jumps_to_next ? kElidedMnemonic
+                                                              : mnemonic;
         const uint32_t instruction_prime = bindiff::GetPrime(compared_as);
         vertex_info.prime_ += instruction_prime;
         flow_graph->instructions_.emplace_back(&instruction_cache,

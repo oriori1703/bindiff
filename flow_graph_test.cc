@@ -664,6 +664,29 @@ TEST(FlowGraphFromProtoTest, InliningUndoesOutlining) {
   EXPECT_NE(other.at(0x1000).GetHashWithInlinedCallees(), expected);
 }
 
+// A function leaves for another one that the linker placed right behind it
+// in one build and elsewhere in the other. Where it is behind, and nothing
+// else makes it a function, the two are one function with a jump to the
+// next instruction in it.
+TEST(FlowGraphFromProtoTest, JumpToTheNextInstructionIsLeftOut) {
+  constexpr uint32_t kAddX0 = 0x91004260;  // ADD X0, X19, #0x10
+  LoadedBinary elsewhere({{0x1000, {kMovX0X1, BTo(0x1004, 0x5000)}},
+                          {0x5000, {kAddX0, kRet}}});
+  LoadedBinary behind(
+      {{0x1000, {kMovX0X1, BTo(0x1004, 0x1008), kAddX0, kRet}}});
+  LoadedBinary without({{0x1000, {kMovX0X1, kAddX0, kRet}}});
+  EXPECT_EQ(behind.at(0x1000).GetHash(), without.at(0x1000).GetHash());
+  EXPECT_EQ(behind.at(0x1000).GetHashWithInlinedCallees(),
+            elsewhere.at(0x1000).GetHashWithInlinedCallees());
+  // A function of its own behind the jump is left for like any other.
+  LoadedBinary function_behind({{0x1000, {kMovX0X1, BTo(0x1004, 0x1008)}},
+                                {0x1008, {kAddX0, kRet}}});
+  EXPECT_EQ(function_behind.at(0x1000).GetHash(),
+            elsewhere.at(0x1000).GetHash());
+  EXPECT_NE(function_behind.at(0x1000).GetHash(),
+            behind.at(0x1000).GetHash());
+}
+
 // An outlined fragment can change a register that the calling convention
 // says a call leaves alone, and that its caller holds a page address in.
 TEST(FlowGraphFromProtoTest, SmallCalleesCanEndPageRegisters) {
