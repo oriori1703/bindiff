@@ -280,6 +280,35 @@ TEST(PositionIndependentEncoderTest, SavedAndRestoredRegisterKeepsItsPage) {
   EXPECT_FALSE(same({kSubSp32, kStrX20Sp16, kMovSpX29, kLdrX20Sp16}));
   EXPECT_FALSE(same({kSubSp32, kStrX20Sp16, kAddSp32, kBlr, kSubSp32,
                      kLdrX20Sp16}));
+  // A function that moves the stack pointer by an amount it computes gets
+  // it back from the frame pointer before it restores what it saved.
+  constexpr uint32_t kAddX29Sp16 = 0x910043FD;  // ADD X29, SP, #16
+  constexpr uint32_t kSubSpX29_16 = 0xD10043BF;  // SUB SP, X29, #16
+  constexpr uint32_t kSubSpSpX9 = 0xCB2963FF;   // SUB SP, SP, X9
+  constexpr uint32_t kMovX29X0 = 0xAA0003FD;    // MOV X29, X0
+  EXPECT_TRUE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kSubSpSpX9,
+                    kStrX0Sp16, kMovX20X0, kBlr, kSubSpX29_16,
+                    kLdpX20X19Sp16, kAddSp32}));
+  // Not if the frame pointer was written in between, and not through the
+  // stack pointer while it is somewhere else.
+  EXPECT_FALSE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kSubSpSpX9,
+                     kMovX20X0, kMovX29X0, kSubSpX29_16, kLdpX20X19Sp16}));
+  EXPECT_FALSE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kSubSpSpX9,
+                     kMovX20X0, kLdpX20X19Sp16}));
+  // Nor from another place in the frame.
+  EXPECT_FALSE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kSubSpSpX9,
+                     kMovX20X0, kMovSpX29, kLdpX20X19Sp16}));
+  // A function called in between saves the frame pointer, has a frame of
+  // its own and restores it.
+  constexpr uint32_t kPushFrame = 0xA9BF7BFD;  // STP X29, X30, [SP, #-16]!
+  constexpr uint32_t kPopFrame = 0xA8C17BFD;   // LDP X29, X30, [SP], #16
+  constexpr uint32_t kMovX29Sp = 0x910003FD;   // MOV X29, SP
+  EXPECT_TRUE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kPushFrame,
+                    kMovX29Sp, kMovX20X0, kPopFrame, kSubSpSpX9,
+                    kSubSpX29_16, kLdpX20X19Sp16, kAddSp32}));
+  EXPECT_FALSE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kPushFrame,
+                     kMovX29Sp, kMovX20X0, kAddSp32, kSubSpSpX9,
+                     kSubSpX29_16, kLdpX20X19Sp16, kAddSp32}));
   // The other register of the pair was not a page and is none afterwards.
   PositionIndependentEncoder encoder("ARM-64");
   std::string out;

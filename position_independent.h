@@ -113,6 +113,7 @@ class PositionIndependentEncoder {
     stack_pointer_ = 0;
     stack_known_ = true;
     stored_above_stack_ = false;
+    frame_known_ = false;
   }
 
   // Ends the registers that do not survive a call of a function that keeps
@@ -168,11 +169,24 @@ class PositionIndependentEncoder {
     int64_t offset;
     bool page;
     uint8_t source;
+    // Set if it is the frame pointer that was stored, while that was known:
+    // what frame_pointer_ and frame_stack_known_ were then.
+    bool frame_known = false;
+    int64_t frame_pointer = 0;
+    bool frame_stack_known = false;
   };
   std::vector<StackSlot> stack_slots_;
   int64_t stack_pointer_ = 0;  // As an offset, like StackSlot::offset
   bool stack_known_ = true;
   bool stored_above_stack_ = false;
+  // Where the frame pointer points, as an offset like the stack pointer,
+  // while X29 holds what an ADD X29, SP, #n gave it. A function that moves
+  // the stack pointer by an amount it computes gets it back from there, and
+  // only then restores the registers it saved. `frame_stack_known_` is what
+  // stack_known_ was when the frame pointer was set.
+  int64_t frame_pointer_ = 0;
+  bool frame_known_ = false;
+  bool frame_stack_known_ = false;
 };
 
 // X0 to X18 and the link register, which do not survive a call by the calling

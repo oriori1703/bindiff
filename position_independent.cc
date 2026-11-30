@@ -120,6 +120,9 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
           page_registers_ =
               (page_registers_ & effect->second.keeps) | effect->second.loads;
         }
+        if (!(effect->second.keeps >> 29 & 1)) {
+          frame_known_ = false;  // May have written the frame pointer
+        }
         if (!effect->second.leaves_stack_alone) {
           ForgetStack();
         }
@@ -232,8 +235,16 @@ void PositionIndependentEncoder::EndCallerSavedRegisters() {
 }
 
 void PositionIndependentEncoder::ForgetStack() {
-  stack_slots_.clear();
   stack_known_ = false;
+  if (!frame_known_) {
+    stack_slots_.clear();
+    return;
+  }
+  // The stack pointer may come back from the frame pointer, and what was
+  // stored is then where it was. Until it does, the stack pointer counts as
+  // far below all of that, so that nothing read through it is taken for it.
+  constexpr int64_t kFarBelow = int64_t{1} << 40;
+  stack_pointer_ -= kFarBelow;
 }
 
 void PositionIndependentEncoder::TrackStack(uint32_t word) {
@@ -247,18 +258,64 @@ void PositionIndependentEncoder::TrackStack(uint32_t word) {
     });
   };
 
+  // The frame pointer is only known from where it is set to where it may be
+  // written again. A load or store is one that may write it if it is not a
+  // store of a general purpose register. A branch writes no register.
+  constexpr uint32_t kFramePointer = 29;
+  const bool sets_frame_pointer =
+      (word & 0xFF8003FF) == 0x910003FD;  // ADD X29, SP, #n
+  if (frame_known_ && !sets_frame_pointer) {
+    const bool load_or_store = (word & 0x0A000000) == 0x08000000;
+    const bool branch = (word & 0x1C000000) == 0x14000000;
+    bool may_write = !load_or_store && !branch && rt == kFramePointer;
+    if (load_or_store && !(word & 0x04000000)) {
+      const bool pair = (word & 0x3A000000) == 0x28000000;
+      const bool single = (word & 0x3A000000) == 0x38000000;
+      const bool store = pair     ? !(word & 0x00400000)
+                         : single ? (word & 0x00C00000) == 0
+                                  : false;
+      const bool writes_base =
+          rn == kFramePointer &&
+          (pair ? (word & 0x00800000) != 0
+                : single && !(word & 0x01000000) && (word & 0x00000400));
+      may_write = writes_base ||
+                  (!store && (rt == kFramePointer ||
+                              (pair && ((word >> 10) & 0x1F) ==
+                                           kFramePointer))) ||
+                  (!pair && !single && rt == kFramePointer);
+    }
+    if (may_write) {
+      frame_known_ = false;
+    }
+  }
+
   // Instructions that write the stack pointer.
   if ((word & 0x1F800000) == 0x11000000) {  // ADD, SUB (immediate)
+    int64_t amount = (word >> 10) & 0xFFF;
+    if (word & 0x00400000) {
+      amount <<= 12;
+    }
+    if (sets_frame_pointer) {
+      frame_pointer_ = stack_pointer_ + amount;
+      frame_known_ = true;
+      frame_stack_known_ = stack_known_;
+      return;
+    }
     if (rt != kStackPointer || (word & 0x20000000)) {
       return;  // Another register, or only the flags
+    }
+    if (rn == kFramePointer && (word & 0x80000000) && frame_known_) {
+      // ADD or SUB SP, X29, #n: back to a place in the frame.
+      // What was stored while the stack pointer was not known is below.
+      stack_pointer_ = frame_pointer_ +
+                       ((word & 0x40000000) ? -amount : amount);
+      stack_known_ = frame_stack_known_;
+      moved_up();
+      return;
     }
     if (rn != kStackPointer || !(word & 0x80000000)) {
       ForgetStack();
       return;
-    }
-    int64_t amount = (word >> 10) & 0xFFF;
-    if (word & 0x00400000) {
-      amount <<= 12;
     }
     if (word & 0x40000000) {
       stack_pointer_ -= amount;
@@ -358,18 +415,33 @@ void PositionIndependentEncoder::TrackStack(uint32_t word) {
     for (int i = 0; whole_register && i < count; ++i) {
       const uint32_t reg = registers[i];
       // Register 31 is the zero register here.
-      stack_slots_.push_back(
-          {address + 8 * i,
-           reg != 31 && (page_registers_ & (uint32_t{1} << reg)) != 0,
-           page_register_sources_[reg]});
+      StackSlot slot = {
+          address + 8 * i,
+          reg != 31 && (page_registers_ & (uint32_t{1} << reg)) != 0,
+          page_register_sources_[reg]};
+      if (reg == kFramePointer && frame_known_) {
+        slot.frame_known = true;
+        slot.frame_pointer = frame_pointer_;
+        slot.frame_stack_known = frame_stack_known_;
+      }
+      stack_slots_.push_back(slot);
     }
   } else if (whole_register) {
     for (int i = 0; i < count; ++i) {
       const uint32_t reg = registers[i];
       for (const StackSlot& slot : stack_slots_) {
-        if (slot.offset == address + 8 * i && slot.page && reg != 31) {
+        if (slot.offset != address + 8 * i || reg == 31) {
+          continue;
+        }
+        if (slot.page) {
           page_registers_ |= uint32_t{1} << reg;
           page_register_sources_[reg] = slot.source;
+        }
+        // The frame pointer a function called from here saved and restores.
+        if (reg == kFramePointer && slot.frame_known) {
+          frame_known_ = true;
+          frame_pointer_ = slot.frame_pointer;
+          frame_stack_known_ = slot.frame_stack_known;
         }
       }
     }
