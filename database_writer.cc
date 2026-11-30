@@ -231,6 +231,8 @@ absl::Status DatabaseWriter::PrepareDatabase() {
       database_.Execute("DROP TABLE IF EXISTS inlinedfunction"));
   ABSL_RETURN_IF_ERROR(
       database_.Execute("DROP TABLE IF EXISTS inlineddifference"));
+  ABSL_RETURN_IF_ERROR(
+      database_.Execute("DROP TABLE IF EXISTS inlineddifferencecallee"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS metadata"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS file"));
   ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS instruction"));
