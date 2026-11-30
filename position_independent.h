@@ -40,6 +40,12 @@ struct PageRegisterEffect {
   // Whether it returns with the stack pointer where it was and has stored
   // nothing at or above it.
   bool leaves_stack_alone = false;
+  // Whether one of the registers it keeps ends up with what another register
+  // held: an outlined MOV that puts a page back into the register it was
+  // moved out of, for example. `sources` then has for each register it keeps
+  // the register whose value that is.
+  bool copies = false;
+  std::array<uint8_t, 32> sources = {};
 };
 using PageRegisterEffects = absl::flat_hash_map<Address, PageRegisterEffect>;
 

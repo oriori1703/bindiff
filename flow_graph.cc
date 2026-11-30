@@ -532,10 +532,14 @@ PageRegisterEffects ComputePageRegisterEffects(const BinExport2& proto) {
       (before == 0 ? effect.loads : effect.keeps) = encoder.page_registers();
       effect.leaves_stack_alone &= encoder.stack_unchanged();
     }
-    // A register that ends up with what another one held is not kept.
+    // A register that ends up with what another one held holds a page if
+    // that one did.
     for (uint32_t reg = 0; reg < 32; ++reg) {
-      if (encoder.page_register_sources()[reg] != reg) {
-        effect.keeps &= ~(uint32_t{1} << reg);
+      if ((effect.keeps >> reg & 1) &&
+          encoder.page_register_sources()[reg] != reg) {
+        effect.copies = true;
+        effect.sources = encoder.page_register_sources();
+        break;
       }
     }
     if (gave_up) {

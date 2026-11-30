@@ -732,6 +732,27 @@ TEST(FlowGraphFromProtoTest, SmallCalleesCanEndPageRegisters) {
   // The fragment leaves X19 alone: still the page.
   EXPECT_EQ(build(kLdrX0X19, kMovX1X20).at(0x1000).GetHash(),
             build(kLdrX0X19Other, kMovX1X20).at(0x1000).GetHash());
+  // The page is moved to X20 while X19 is used for something else, and a
+  // fragment moves it back. Not if what it moves back is not the page.
+  constexpr uint32_t kMovX20X19 = 0xAA1303F4;  // MOV X20, X19
+  constexpr uint32_t kMovX19X20 = 0xAA1403F3;  // MOV X19, X20
+  constexpr uint32_t kMovX20X0 = 0xAA0003F4;   // MOV X20, X0
+  const auto moved_back = [&](uint32_t keep, uint32_t load) {
+    return LoadedBinary(
+        {{0x1000, {kAdrpX19, keep, kMovX19X0, BlTo(0x100C, 0x5000), load,
+                   kRet}},
+         {0x5000, {kMovX0X1, kMovX19X20, kRet}}});
+  };
+  EXPECT_EQ(moved_back(kMovX20X19, kLdrX0X19).at(0x1000).GetHash(),
+            moved_back(kMovX20X19, kLdrX0X19Other).at(0x1000).GetHash());
+  EXPECT_EQ(moved_back(kMovX20X19, kLdrX0X19)
+                .at(0x1000)
+                .GetHashWithInlinedCallees(),
+            moved_back(kMovX20X19, kLdrX0X19Other)
+                .at(0x1000)
+                .GetHashWithInlinedCallees());
+  EXPECT_NE(moved_back(kMovX20X0, kLdrX0X19).at(0x1000).GetHash(),
+            moved_back(kMovX20X0, kLdrX0X19Other).at(0x1000).GetHash());
 }
 
 // A fragment that only one binary has is no difference between the two if

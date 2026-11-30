@@ -103,8 +103,23 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
                               ? call_effects_->find(target)
                               : PageRegisterEffects::const_iterator();
       if (call_effects_ != nullptr && effect != call_effects_->end()) {
-        page_registers_ =
-            (page_registers_ & effect->second.keeps) | effect->second.loads;
+        if (effect->second.copies) {
+          uint32_t kept = 0;
+          Sources sources = page_register_sources_;
+          for (uint32_t reg = 0; reg < 32; ++reg) {
+            const uint32_t source = effect->second.sources[reg];
+            if ((effect->second.keeps >> reg & 1) &&
+                (page_registers_ >> source & 1)) {
+              kept |= uint32_t{1} << reg;
+              sources[reg] = page_register_sources_[source];
+            }
+          }
+          page_registers_ = kept | effect->second.loads;
+          page_register_sources_ = sources;
+        } else {
+          page_registers_ =
+              (page_registers_ & effect->second.keeps) | effect->second.loads;
+        }
         if (!effect->second.leaves_stack_alone) {
           ForgetStack();
         }
