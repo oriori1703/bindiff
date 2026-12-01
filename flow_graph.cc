@@ -2015,6 +2015,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       if ((w & 0xBFE0FC00) == 0x2EA01000) continue;
       // Single-table TBL Vd.16B, {Vn.16B}, Vm.16B writes only Vd.
       if ((w & 0xFFE0FC00) == 0x4E000000) continue;
+      // USHR Vd.16B, Vn.16B, #1..8 writes only Vd.
+      if ((w & 0xFFF8FC00) == 0x6F080400) continue;
       // INS (general register) reads Wn/Xn and writes only the vector lane.
       // A set bit in imm5[3:0] selects a byte, halfword, word or doubleword.
       if ((w & 0xFFE0FC00) == 0x4E001C00 && (w & 0x000F0000) != 0) continue;
