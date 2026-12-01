@@ -2033,6 +2033,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       if ((w & 0xFFE0FC00) == 0x4E000000) continue;
       // USHR Vd.16B, Vn.16B, #1..8 writes only Vd.
       if ((w & 0xFFF8FC00) == 0x6F080400) continue;
+      // USHLL Vd.8H, Vn.8B, #0 widens the low eight bytes into Vd.
+      if ((w & 0xFFFFFC00) == 0x2F08A400) continue;
       // DUP Vd.4S, Wn reads Wn and writes only Vd.
       if ((w & 0xFFFFFC00) == 0x4E040C00) continue;
       // INS (general register) reads Wn/Xn and writes only the vector lane.
