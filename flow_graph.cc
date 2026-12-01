@@ -2030,6 +2030,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       if ((w & 0xFFA0FC00) == 0x4EA08400) continue;
       // MLA Vd.4S, Vn.4S, Vm.4S accumulates into Vd and preserves all GPRs.
       if ((w & 0xFFE0FC00) == 0x4EA09400) continue;
+      // UMLAL Vd.4S, Vn.4H, Vm.4H accumulates the widened products into Vd.
+      if ((w & 0xFFE0FC00) == 0x2E608000) continue;
       // UADDW/UADDW2 into Vd.2D: Q selects the low/high half of Vm.
       // Both forms write only Vd.
       if ((w & 0xBFE0FC00) == 0x2EA01000) continue;
