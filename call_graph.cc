@@ -134,6 +134,12 @@ bool IsAddressDerivedName(absl::string_view name) {
   return name.empty();
 }
 
+bool IsOutlinerName(absl::string_view name) {
+  while (absl::ConsumePrefix(&name, "j_")) {
+  }
+  return absl::StartsWith(name, "OUTLINED_FUNCTION_");
+}
+
 absl::Status CallGraph::Read(const BinExport2& proto,
                              const std::string& filename) {
   filename_ = filename;
@@ -162,7 +168,8 @@ absl::Status CallGraph::Read(const BinExport2& proto,
     temp_addresses[i] = vertex.address_;
     if (proto_vertex.has_mangled_name()) {
       vertex.name_ = proto_vertex.mangled_name();
-      if (!IsAddressDerivedName(vertex.name_)) {
+      if (!IsAddressDerivedName(vertex.name_) &&
+          !IsOutlinerName(vertex.name_)) {
         vertex.flags_ |= VERTEX_NAME;
       }
     }
@@ -171,7 +178,7 @@ absl::Status CallGraph::Read(const BinExport2& proto,
       vertex.flags_ |= VERTEX_DEMANGLED_NAME;
       vertex.demangled_name_ = proto_vertex.demangled_name();
     }
-    if (!(vertex.flags_ & VERTEX_NAME)) {
+    if (!(vertex.flags_ & VERTEX_NAME) && !IsOutlinerName(vertex.name_)) {
       // Provide a dummy name for display.
       vertex.name_ = FormatFunctionName(vertex.address_);
     }

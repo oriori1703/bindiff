@@ -164,5 +164,17 @@ TEST(AddressDerivedNameTest, RecognizesDisassemblerMadeNames) {
   }
 }
 
+TEST(OutlinerNameTest, RecognizesTheNamesOfOutlinedFunctions) {
+  for (const char* name :
+       {"OUTLINED_FUNCTION_0", "OUTLINED_FUNCTION_1234",
+        "OUTLINED_FUNCTION_f74f6fd34288", "j_OUTLINED_FUNCTION_f74f6fd34288_0"}) {
+    EXPECT_TRUE(IsOutlinerName(name)) << name;
+  }
+  for (const char* name : {"main", "outlined", "_OUTLINED_FUNCTION_1",
+                           "-[Sender outlinedFunction]"}) {
+    EXPECT_FALSE(IsOutlinerName(name)) << name;
+  }
+}
+
 }  // namespace
 }  // namespace security::bindiff

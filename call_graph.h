@@ -43,6 +43,13 @@ class FlowGraph;
 // user.
 bool IsAddressDerivedName(absl::string_view name);
 
+// Returns whether `name` is one that a compiler's outliner gives the functions
+// it makes, "OUTLINED_FUNCTION_12". The number is the place of the function
+// among the outlined ones of that build, or stands for its instructions where
+// a tool named it. Either way the name says nothing that the code does not,
+// and less: what such a function leaves for is not part of it.
+bool IsOutlinerName(absl::string_view name);
+
 class CallGraph {
  public:
   struct VertexInfo {
