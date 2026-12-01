@@ -670,6 +670,8 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
       0x6EA013E9,  // UADDW2 V9.2D, V31.2D, V0.4S
       0x2EBD1318,  // UADDW V24.2D, V24.2D, V29.2S
       0x2EA013E9,  // UADDW V9.2D, V31.2D, V0.2S
+      0x4E1703BD,  // TBL V29.16B, {V29.16B}, V23.16B
+      0x4E0003E9,  // TBL V9.16B, {V31.16B}, V0.16B
   };
   for (uint32_t word : vector_writes) {
     SCOPED_TRACE(word);
