@@ -1974,6 +1974,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
         defined = true;
         break;
       }
+      // CMP (immediate) is SUBS to WZR/XZR: only the flags are written.
+      if ((w & 0x7F80001F) == 0x7100001F) continue;
       if ((w & 0xFF800000) == 0x91000000) {  // ADD Xd, Xn, #imm
         if (rd == reg) {
           reg = (w >> 5) & 31;

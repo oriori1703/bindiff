@@ -608,6 +608,24 @@ TEST(FlowGraphFromProtoTest, AndImmediateOnlyWritesItsDestination) {
   }
 }
 
+TEST(FlowGraphFromProtoTest, CompareImmediateOnlyWritesFlags) {
+  constexpr uint32_t comparisons[] = {
+      0xF100811F,  // CMP X8, #0x20
+      0xF140053F,  // CMP X9, #1, LSL #12
+      0x713FFD3F,  // CMP W9, #4095
+      0xF10003FF,  // CMP SP, #0
+  };
+  for (uint32_t word : comparisons) {
+    SCOPED_TRACE(word);
+    const auto sites = TraceLoadPast(9, word);
+    ASSERT_EQ(sites.size(), 2);
+    EXPECT_EQ(sites[0].target, 0x1123 + 16);
+    EXPECT_EQ(sites[1].target, 0x1123 + 24);
+  }
+  EXPECT_TRUE(TraceLoadPast(9, 0xF1008109).empty());  // SUBS X9, X8, #0x20
+  EXPECT_TRUE(TraceLoadPast(9, 0x71008109).empty());  // SUBS W9, W8, #0x20
+}
+
 TEST(FlowGraphFromProtoTest, VectorByteImmediateDoesNotClobberTheLoadBase) {
   constexpr uint32_t vector_writes[] = {
       0x4F00E400,  // MOVI V0.16B, #0
