@@ -14,6 +14,7 @@
 
 #include "third_party/zynamics/bindiff/flow_graph.h"
 
+#include <cstdio>
 #include <cstdint>
 #include <initializer_list>
 #include <map>
@@ -27,6 +28,7 @@
 #include "third_party/absl/status/status_matchers.h"
 #include "third_party/zynamics/bindiff/call_graph.h"
 #include "third_party/zynamics/bindiff/config.h"
+#include "third_party/zynamics/bindiff/database_writer.h"
 #include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/instruction.h"
@@ -36,6 +38,7 @@
 #include "third_party/zynamics/bindiff/match/function_address_sequence.h"
 #include "third_party/zynamics/bindiff/match/function_code_similarity.h"
 #include "third_party/zynamics/binexport/binexport2.pb.h"
+#include "third_party/zynamics/binexport/testing.h"
 #include "third_party/zynamics/binexport/util/types.h"
 
 namespace security::bindiff {
@@ -91,14 +94,17 @@ struct TestEdge {
 class LoadedFunction {
  public:
   LoadedFunction(std::initializer_list<TestBasicBlock> basic_blocks,
-                 std::initializer_list<TestEdge> edges, int gap = 0) {
+                 std::initializer_list<TestEdge> edges, int gap = 0,
+                 int entry = 0) {
     BinExport2 proto;
     proto.mutable_meta_information()->set_architecture_name("ARM-64");
-    proto.mutable_call_graph()->add_vertex()->set_address(0x1000);
     std::map<std::string, int> mnemonics;
     Address address = 0x1000;
     auto* proto_flow_graph = proto.add_flow_graph();
     for (const auto& basic_block : basic_blocks) {
+      if (proto.basic_block_size() == entry) {
+        proto.mutable_call_graph()->add_vertex()->set_address(address);
+      }
       auto* proto_basic_block = proto.add_basic_block();
       auto* range = proto_basic_block->add_instruction_index();
       range->set_begin_index(proto.instruction_size());
@@ -130,7 +136,7 @@ class LoadedFunction {
       proto_flow_graph->add_basic_block_index(proto.basic_block_size() - 1);
       address += gap;
     }
-    proto_flow_graph->set_entry_basic_block_index(0);
+    proto_flow_graph->set_entry_basic_block_index(entry);
     for (const auto& edge : edges) {
       auto* proto_edge = proto_flow_graph->add_edge();
       proto_edge->set_source_basic_block_index(edge.source);
@@ -146,6 +152,7 @@ class LoadedFunction {
   }
 
   const FlowGraph& operator*() const { return *flow_graph_; }
+  FlowGraph& operator*() { return *flow_graph_; }
   const FlowGraph* operator->() const { return flow_graph_.get(); }
 
  private:
@@ -374,7 +381,8 @@ class LoadedBinary {
  public:
   explicit LoadedBinary(
       std::initializer_list<std::pair<Address, std::vector<uint32_t>>>
-          functions) {
+          functions, const std::map<Address, std::string>& strings = {},
+      const std::map<Address, std::string>& raw_overrides = {}) {
     BinExport2 proto;
     proto.mutable_meta_information()->set_architecture_name("ARM-64");
     proto.add_mnemonic()->set_name("INSN");
@@ -384,12 +392,22 @@ class LoadedBinary {
       range->set_begin_index(proto.instruction_size());
       Address instruction_address = address;
       for (const uint32_t word : words) {
+        if (auto s = strings.find(instruction_address); s != strings.end()) {
+          auto* ref = proto.add_string_reference();
+          ref->set_instruction_index(proto.instruction_size());
+          ref->set_string_table_index(proto.string_table_size());
+          proto.add_string_table(s->second);
+        }
         auto* proto_instruction = proto.add_instruction();
         proto_instruction->set_address(instruction_address);
         proto_instruction->set_mnemonic_index(0);
         std::string raw_bytes;
         for (int shift = 0; shift < 32; shift += 8) {
           raw_bytes.push_back(static_cast<char>(word >> shift));
+        }
+        if (const auto it = raw_overrides.find(instruction_address);
+            it != raw_overrides.end()) {
+          raw_bytes = it->second;
         }
         proto_instruction->set_raw_bytes(std::move(raw_bytes));
         instruction_address += 4;
@@ -438,6 +456,226 @@ uint32_t BlTo(Address from, Address to) {
 }
 uint32_t BTo(Address from, Address to) {
   return 0x14000000 | (((to - from) / 4) & 0x03FFFFFF);
+}
+
+void PairBlocksInOrder(FixedPoint* match) {
+  FlowGraph* left = match->GetPrimary();
+  FlowGraph* right = match->GetSecondary();
+  ASSERT_EQ(left->GetBasicBlockCount(), right->GetBasicBlockCount());
+  left->SetFixedPoint(match);
+  right->SetFixedPoint(match);
+  for (FlowGraph::Vertex v = 0; v < left->GetBasicBlockCount(); ++v) {
+    match->Add(v, v, "test");
+  }
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesRequireAnIndependentlyReachableBase) {
+  const auto binary = [](uint32_t base, uint32_t displacement) {
+    return LoadedBinary({{0x1000, {base, kAddX8X8, displacement, kRet}}});
+  };
+  auto left = binary(kAdrpX8, kLdrX0X8);
+  auto right = binary(kAdrpX8, kLdrX0X8 + (1 << 10));
+  FixedPoint pair(left.mutable_at(0x1000), right.mutable_at(0x1000));
+  PairBlocksInOrder(&pair);
+  const auto sites = left.at(0x1000).GetDifferingLoadSites(right.at(0x1000));
+  ASSERT_EQ(sites.size(), 2);
+  EXPECT_EQ(sites[0].address, 0x1008);
+  EXPECT_EQ(sites[0].target, 0x1000 + 0x123 + 0x10);
+  EXPECT_EQ(sites[1].target, sites[0].target + 8);
+  auto unknown = binary(0xD503201F, kLdrX0X8 + (1 << 10));
+  left.mutable_at(0x1000)->ResetMatches();
+  FixedPoint unknown_pair(left.mutable_at(0x1000), unknown.mutable_at(0x1000));
+  PairBlocksInOrder(&unknown_pair);
+  EXPECT_TRUE(
+      left.at(0x1000).GetDifferingLoadSites(unknown.at(0x1000)).empty());
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesRequireMappedTypedEdgesAndEntry) {
+  const auto graph = [](uint32_t load, int target, int entry, bool swap_types) {
+    return LoadedFunction(
+        {{{"ADRL", {kAdrpX8, kAddX8X8}}, {"LDR", {load}},
+          {"CBZ", {kCbzX0 + (target - 2) * 32}}},
+         {{"RET", {kRet}}}, {{"RET", {kRet}}}, {{"RET", {kRet}}}},
+        {{0, target, swap_types ? kFalse : kTrue},
+         {0, 1, swap_types ? kTrue : kFalse}}, 0, entry);
+  };
+  auto compare = [&](int target, int entry, bool swap_types) {
+    auto left = graph(kLdrX0X8, 2, 0, false);
+    auto right = graph(kLdrX0X8 + (1 << 10), target, entry, swap_types);
+    FixedPoint match(&*left, &*right);
+    PairBlocksInOrder(&match);
+    return left->GetDifferingLoadSites(*right).size();
+  };
+  EXPECT_EQ(compare(2, 0, false), 2);
+  EXPECT_EQ(compare(3, 0, false), 0);  // same edge count, different destination
+  EXPECT_EQ(compare(2, 0, true), 0);   // same destinations, opposite conditions
+  EXPECT_EQ(compare(2, 1, false), 0);  // same edges, different entry
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesCheckEveryNestedOwner) {
+  const auto binary = [](uint32_t load, const char* text) {
+    return LoadedBinary(
+        {{0x1000, {kAdrpX8, kAddX8X8, load, BlTo(0x100c, 0x2000), kRet}},
+         {0x2000, {BlTo(0x2000, 0x3000), kRet}},
+         {0x3000, {kAdrX8, kRet}}}, {{0x3000, text}});
+  };
+  auto compare = [&](const char* text, bool changed_call, bool matched_leaf) {
+    auto left = binary(kLdrX0X8, "first");
+    auto right = binary(kLdrX0X8 + (1 << 10), text);
+    FixedPoint caller(left.mutable_at(0x1000), right.mutable_at(0x1000));
+    FixedPoint helper(left.mutable_at(0x2000), right.mutable_at(0x2000));
+    FixedPoint leaf(left.mutable_at(0x3000), right.mutable_at(0x3000));
+    PairBlocksInOrder(&caller);
+    PairBlocksInOrder(&helper);
+    if (matched_leaf) PairBlocksInOrder(&leaf);
+    if (changed_call) leaf.SetFlag(CHANGE_CALLS);
+    return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000)).size();
+  };
+  EXPECT_EQ(compare("first", false, true), 2);
+  EXPECT_EQ(compare("second", false, true), 0);
+  EXPECT_EQ(compare("first", true, true), 0);
+  EXPECT_EQ(compare("first", false, false), 0);
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesCheckHelperAtEachCallPosition) {
+  const auto binary = [](uint32_t load, Address first, Address second) {
+    return LoadedBinary(
+        {{0x1000, {kAdrpX8, kAddX8X8, load, BlTo(0x100c, first),
+                   BlTo(0x1010, second), BlTo(0x1014, 0x2000), kRet}},
+         {0x2000, {kAdrX8, kRet}}, {0x3000, {kAdrX8, kRet}}},
+        {{0x2000, "first"}, {0x3000, "second"}});
+  };
+  auto compare = [&](Address first, Address second) {
+    auto left = binary(kLdrX0X8, 0x2000, 0x3000);
+    auto right = binary(kLdrX0X8 + (1 << 10), first, second);
+    FixedPoint caller(left.mutable_at(0x1000), right.mutable_at(0x1000));
+    FixedPoint a(left.mutable_at(0x2000), right.mutable_at(0x2000));
+    FixedPoint b(left.mutable_at(0x3000), right.mutable_at(0x3000));
+    PairBlocksInOrder(&caller);
+    PairBlocksInOrder(&a);
+    PairBlocksInOrder(&b);
+    return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000)).size();
+  };
+  EXPECT_EQ(compare(0x2000, 0x3000), 2);
+  EXPECT_EQ(compare(0x3000, 0x2000), 0);
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesAllowOneSidedRegisterOnlyOutlining) {
+  LoadedBinary left({{0x1000, {kAdrpX8, kAddX8X8, kLdrX0X8, kMovX0X1, kRet}}});
+  LoadedBinary right(
+      {{0x1000, {kAdrpX8, kAddX8X8, kLdrX0X8 + (1 << 10),
+                 BlTo(0x100c, 0x2000), kRet}},
+       {0x2000, {kMovX0X1, kRet}}});
+  FixedPoint caller(left.mutable_at(0x1000), right.mutable_at(0x1000));
+  PairBlocksInOrder(&caller);
+  EXPECT_EQ(left.at(0x1000).GetDifferingLoadSites(right.at(0x1000)).size(), 2);
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesRequireTheMatchedCallInstruction) {
+  // Both streams make one call to the same matched helper, which emits no
+  // bytes after expansion. Moving it across MOV leaves the streams equal
+  // except for the load, but the expansion is no longer at the paired site.
+  LoadedBinary left(
+      {{0x1000, {kAdrpX8, kAddX8X8, kLdrX0X8, BlTo(0x100c, 0x2000),
+                 kMovX0X1, kRet}}, {0x2000, {kRet}}});
+  LoadedBinary right(
+      {{0x1000, {kAdrpX8, kAddX8X8, kLdrX0X8 + (1 << 10), kMovX0X1,
+                 BlTo(0x1010, 0x2000), kRet}}, {0x2000, {kRet}}});
+  FixedPoint caller(left.mutable_at(0x1000), right.mutable_at(0x1000));
+  FixedPoint helper(left.mutable_at(0x2000), right.mutable_at(0x2000));
+  PairBlocksInOrder(&caller);
+  PairBlocksInOrder(&helper);
+  EXPECT_TRUE(left.at(0x1000).GetDifferingLoadSites(right.at(0x1000)).empty());
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesRequireWholeInstructionsInEveryOwner) {
+  using Overrides = std::map<Address, std::string>;
+  const auto binary = [](uint32_t load, bool outlined, const Overrides& raw) {
+    if (outlined) {
+      return LoadedBinary(
+          {{0x1000, {kAdrpX8, kAddX8X8, load, BlTo(0x100c, 0x2000), kRet}},
+           {0x2000, {kNop, kNop, kRet}}}, {}, raw);
+    }
+    return LoadedBinary(
+        {{0x1000, {kAdrpX8, kAddX8X8, load, kNop, kNop, kRet}}}, {}, raw);
+  };
+  constexpr uint32_t other_load = kLdrX0X8 + (1 << 10);
+  for (bool outlined : {false, true}) {
+    SCOPED_TRACE(outlined);
+    const Address nop = outlined ? 0x2000 : 0x100c;
+    const auto words =
+        binary(kLdrX0X8, outlined, {}).at(0x1000).GetInlinedWords();
+    const auto other_words =
+        binary(other_load, outlined, {}).at(0x1000).GetInlinedWords();
+    const auto compare = [&](const Overrides& primary,
+                             const Overrides& secondary) {
+      auto left = binary(kLdrX0X8, outlined, primary);
+      auto right = binary(other_load, outlined, secondary);
+      FixedPoint caller(left.mutable_at(0x1000), right.mutable_at(0x1000));
+      PairBlocksInOrder(&caller);
+      FixedPoint helper;
+      if (outlined) {
+        helper = FixedPoint(left.mutable_at(0x2000), right.mutable_at(0x2000));
+        PairBlocksInOrder(&helper);
+      }
+      EXPECT_EQ(left.at(0x1000).GetInlinedWords(), words);
+      EXPECT_EQ(right.at(0x1000).GetInlinedWords(), other_words);
+      return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000)).size();
+    };
+    ASSERT_EQ(compare({}, {}), 2);
+    // Either omit an instruction or split a NOP into two half words. Both
+    // concatenations are word-aligned and leave normal scoring unchanged.
+    const Overrides malformed[] = {
+        {{nop, ""}}, {{nop, "\x1f\x20"}, {nop + 4, "\x03\xd5"}}};
+    for (const auto& raw : malformed) {
+      EXPECT_EQ(compare(raw, {}), 0);
+      EXPECT_EQ(compare({}, raw), 0);
+    }
+  }
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesAcceptMultiwordSourceInstructions) {
+  const auto function = [](uint32_t load) {
+    return LoadedFunction(
+        {{{"ADRL", {kAdrpX8, kAddX8X8}}, {"LDR", {load}}, {"RET", {kRet}}}},
+        {});
+  };
+  auto left = function(kLdrX0X8);
+  auto right = function(kLdrX0X8 + (1 << 10));
+  FixedPoint pair(&*left, &*right);
+  PairBlocksInOrder(&pair);
+  const auto sites = left->GetDifferingLoadSites(*right);
+  ASSERT_EQ(sites.size(), 2);
+  EXPECT_EQ(sites[0].address, 0x1008);
+  EXPECT_EQ(sites[1].address, 0x1008);
+}
+
+TEST(FlowGraphFromProtoTest, OnlyRegularResultDatabaseWritesLoadSites) {
+  LoadedBinary left({{0x1000, {kAdrpX8, kAddX8X8, kLdrX0X8, kRet}}});
+  LoadedBinary right(
+      {{0x1000, {kAdrpX8, kAddX8X8, kLdrX0X8 + (1 << 10), kRet}}});
+  FixedPoint pair(left.mutable_at(0x1000), right.mutable_at(0x1000),
+                  MatchingStep::kFunctionManualName);
+  PairBlocksInOrder(&pair);
+  const FixedPoints pairs{pair};
+  ABSL_ASSERT_OK_AND_ASSIGN(auto full, DatabaseWriter::Create(":memory:"));
+  ABSL_ASSERT_OK_AND_ASSIGN(
+      auto visual, DatabaseWriter::Create("test_loadsite_visual.database",
+                                          /*recreate=*/true));
+  for (auto* writer : {full.get(), visual.get()}) {
+    ASSERT_THAT(writer->Write(left.call_graph(), right.call_graph(),
+                              left.flow_graphs(), right.flow_graphs(), pairs),
+                IsOk());
+    ABSL_ASSERT_OK_AND_ASSIGN(
+        auto stmt,
+        writer->database()->Statement("SELECT COUNT(*) FROM loadsite"));
+    ASSERT_THAT(stmt.Execute(), IsOk());
+    int count;
+    stmt.Into(&count);
+    EXPECT_EQ(count, writer == full.get() ? 2 : 0);
+  }
+  visual->Close();
+  std::remove(visual->filename().c_str());
 }
 
 // An outliner moves instructions into a function of their own in one build

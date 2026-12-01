@@ -139,6 +139,7 @@ absl::StatusOr<std::unique_ptr<DatabaseWriter>> DatabaseWriter::Create(
   auto writer = absl::WrapUnique(new DatabaseWriter(
       std::move(database), Options().set_include_function_names(false)));
   writer->filename_ = filename;
+  writer->is_temporary_ = true;
   if (needs_init) {
     ABSL_RETURN_IF_ERROR(writer->PrepareDatabase());
     ABSL_RETURN_IF_ERROR(writer->WriteAlgorithms());
@@ -227,6 +228,7 @@ absl::Status DatabaseWriter::DeleteFromTempDatabase(Address primary,
 }
 
 absl::Status DatabaseWriter::PrepareDatabase() {
+  ABSL_RETURN_IF_ERROR(database_.Execute("DROP TABLE IF EXISTS loadsite"));
   ABSL_RETURN_IF_ERROR(
       database_.Execute("DROP TABLE IF EXISTS inlinedfunction"));
   ABSL_RETURN_IF_ERROR(
@@ -321,6 +323,9 @@ absl::Status DatabaseWriter::PrepareDatabase() {
                         "address2 BIGINT,"
                         "FOREIGN KEY(basicblockid) REFERENCES basicblock(id)"
                         ")"));
+  ABSL_RETURN_IF_ERROR(database_.Execute(
+      "CREATE TABLE loadsite (functionid INT, difference INT,"
+      "file INT, address BIGINT, word BIGINT, target BIGINT)"));
   // Functions that are no difference between the two files although they
   // are unmatched or matched with other code, see
   // FindFunctionsComparedInPlace().
@@ -643,6 +648,39 @@ absl::Status DatabaseWriter::WriteAlgorithms() {
   return absl::OkStatus();
 }
 
+absl::Status DatabaseWriter::WriteLoadSites(const FixedPoints& fixed_points) {
+  // Evidence belongs to this full comparison. A subsequent manual
+  // replacement of a match must not inherit rows for its numeric id.
+  ABSL_RETURN_IF_ERROR(database_.Execute(
+      "CREATE TRIGGER clear_loadsite AFTER DELETE ON function BEGIN "
+      "DELETE FROM loadsite WHERE functionid=OLD.id; END"));
+  ABSL_ASSIGN_OR_RETURN(
+      SqliteStatement load,
+      database_.Statement("INSERT INTO loadsite SELECT id,?,?,?,?,? "
+                          "FROM function WHERE address1=? AND address2=?"));
+  for (const auto& pair : fixed_points) {
+    const auto& primary = *pair.GetPrimary();
+    const auto& secondary = *pair.GetSecondary();
+    // Equal own code can score 1.0 even when a fragment has changed.
+    if (pair.GetSimilarity() >= 1.0 &&
+        primary.GetHashWithInlinedCallees() == secondary.GetHashWithInlinedCallees()) {
+      continue;
+    }
+    for (const auto& site : primary.GetDifferingLoadSites(secondary)) {
+      ABSL_RETURN_IF_ERROR(load.BindInt(site.difference)
+                               .BindInt(site.side)
+                               .BindInt64(site.address)
+                               .BindInt64(site.word)
+                               .BindInt64(site.target)
+                               .BindInt64(primary.GetEntryPointAddress())
+                               .BindInt64(secondary.GetEntryPointAddress())
+                               .Execute());
+      load.Reset();
+    }
+  }
+  return absl::OkStatus();
+}
+
 absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
                                    const CallGraph& call_graph2,
                                    const FlowGraphs& flow_graphs1,
@@ -655,6 +693,11 @@ absl::Status DatabaseWriter::Write(const CallGraph& call_graph1,
                                            fixed_points));
         ABSL_RETURN_IF_ERROR(WriteAlgorithms());
         ABSL_RETURN_IF_ERROR(WriteMatches(fixed_points));
+        // A temporary visual diff may have loaded just the selected pair.
+        // Missing callees can hide differences in the expanded streams.
+        if (!is_temporary_) {
+          ABSL_RETURN_IF_ERROR(WriteLoadSites(fixed_points));
+        }
         ABSL_RETURN_IF_ERROR(
             WriteFunctionsComparedInPlace(flow_graphs1, flow_graphs2));
         ABSL_RETURN_IF_ERROR(WriteMatchesDifferingInPlace(fixed_points));

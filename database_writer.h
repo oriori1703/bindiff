@@ -87,6 +87,7 @@ class DatabaseWriter : public Writer {
                              const FlowGraphs& flow_graphs2,
                              const FixedPoints& fixed_points);
   absl::Status WriteMatches(const FixedPoints& fixed_points);
+  absl::Status WriteLoadSites(const FixedPoints& fixed_points);
   absl::Status WriteFunctionsComparedInPlace(const FlowGraphs& flow_graphs1,
                                              const FlowGraphs& flow_graphs2);
   absl::Status WriteMatchesDifferingInPlace(const FixedPoints& fixed_points);
@@ -95,6 +96,7 @@ class DatabaseWriter : public Writer {
   NameToId basic_block_steps_;
   NameToId function_steps_;
   std::string filename_;
+  bool is_temporary_ = false;
   Options options_;
   SqliteDatabase database_;
 };

@@ -15,12 +15,13 @@
 #ifndef FLOW_GRAPH_H_
 #define FLOW_GRAPH_H_
 
+#include <array>
 #include <boost/graph/compressed_sparse_row_graph.hpp>  // NOLINT
 #include <cstddef>
-#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -288,6 +289,17 @@ class FlowGraph {
   // a position independent hash.
   std::vector<uint32_t> GetInlinedWords() const;
 
+  // Possible source sites when all residuals in the complete normalized
+  // streams are unsigned load displacements. Not a verdict of equality.
+  struct LoadSite {
+    int side;
+    uint32_t difference;
+    Address address;
+    uint32_t word;
+    Address target;
+  };
+  std::vector<LoadSite> GetDifferingLoadSites(const FlowGraph& other) const;
+
   // Like GetHash(), but also covers the callees as far as they are known at
   // this point of the matching: by its name if a callee has a real one, by the
   // function it has been matched with if it has been matched, and by its own
@@ -313,7 +325,9 @@ class FlowGraph {
   void Init();
   void MarkLoops();
   uint64_t GetHashWithCallees(int depth) const;
-  std::string GetInlinedBytes() const;
+  Address RawAddress(size_t offset) const;
+  bool IsTransparentOutlinedLeaf() const;
+  std::optional<Address> LoadTarget(size_t offset, uint32_t word) const;
 
   // Where a basic block starts in a sequence of instruction bytes, and which
   // registers hold a page address there.
@@ -328,6 +342,16 @@ class FlowGraph {
     bool call;
     Address target;
   };
+  // The actual call/branch replaced, before any adjustments to the stream.
+  struct Expansion {
+    const FlowGraph* caller;
+    const FlowGraph* callee;
+    const Transfer* site;
+    int depth;
+  };
+  std::string GetInlinedBytes(std::vector<Expansion>* trace = nullptr) const;
+  static bool CorrespondingExpansions(const std::vector<Expansion>& left,
+                                      const std::vector<Expansion>& right);
   // How many more bytes may be added by putting callees in place, and
   // whether one was left where it is because that or the depth ran out.
   struct InlineBudget {
@@ -343,8 +367,8 @@ class FlowGraph {
   // result can stand in for a call to this function. `block_starts`, if
   // given, receives where in `out` the basic blocks of this function start.
   void AppendInlined(int depth, bool as_callee, InlineBudget* budget,
-                     std::string* out,
-                     std::vector<BlockStart>* block_starts) const;
+                     std::string* out, std::vector<BlockStart>* block_starts,
+                     std::vector<Expansion>* trace = nullptr) const;
 
   Graph graph_;
   AddressToLevelMap level_for_call_;
@@ -358,6 +382,8 @@ class FlowGraph {
   uint64_t byte_hash_ = 1;
   uint32_t string_references_ = 1;
   bool position_independent_ = false;
+  // True only for imported AArch64 code with whole words for every instruction.
+  bool has_complete_instruction_bytes_ = false;
   // Memoized GetHashWithCallees() per depth, valid if the bit is set.
   mutable std::array<uint64_t, kCalleeHashDepth> callee_hashes_ = {};
   mutable uint8_t callee_hashes_valid_ = 0;
@@ -369,6 +395,9 @@ class FlowGraph {
   // GetHashWithInlinedCallees() where the hash is position independent, and
   // where they call or leave for another function.
   std::string raw_bytes_;
+  // Contiguous bytes need only the entry address. Record breaks at chunks
+  // and omitted jumps to recover original instruction addresses on demand.
+  std::vector<std::pair<size_t, Address>> raw_address_breaks_;
   // For functions of several basic blocks, where in raw_bytes_ each basic
   // block starts and which registers hold a page address there.
   std::vector<BlockStart> block_starts_;

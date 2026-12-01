@@ -756,9 +756,11 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   static const auto& kElidedMnemonic = *new std::string("NOP");
   static const uint32_t kElidedPrime = bindiff::GetPrime(kElidedMnemonic);
   flow_graph->position_independent_ = encoder.position_independent();
+  flow_graph->has_complete_instruction_bytes_ = encoder.position_independent();
   std::vector<Address> direct_branches;
   std::vector<Transfer> transfers;
   std::string function_raw_bytes;
+  Address next_raw_address = flow_graph->entry_point_address_;
   std::vector<FlowGraph::BlockStart> block_starts;
   const std::vector<uint32_t> page_registers_on_entry =
       PageRegistersOnEntry(proto, proto_flow_graph, encoder);
@@ -811,6 +813,10 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
            instruction_index < instruction_end_index; ++instruction_index) {
         const BinExport2::Instruction& proto_instruction(
             proto.instruction(instruction_index));
+        if (proto_instruction.raw_bytes().empty() ||
+            proto_instruction.raw_bytes().size() % 4 != 0) {
+          flow_graph->has_complete_instruction_bytes_ = false;
+        }
         Address instruction_address = 0;
         if (last_instruction_index == instruction_index - 1 &&
             !proto_instruction.has_address()) {
@@ -852,7 +858,12 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
                                    : *encoded.branch_target});
         }
         if (flow_graph->position_independent_ && !jumps_to_next) {
+          if (instruction_address != next_raw_address) {
+            flow_graph->raw_address_breaks_.emplace_back(
+                function_raw_bytes.size(), instruction_address);
+          }
           function_raw_bytes += proto_instruction.raw_bytes();
+          next_raw_address = computed_instruction_address;
         }
         using Kind = PositionIndependentEncoder::Kind;
         if (encoded.kind == Kind::kElided || jumps_to_next) {
@@ -1682,9 +1693,10 @@ const FlowGraph* FlowGraph::ThroughJumpThunks() const {
   return function;
 }
 
-void FlowGraph::AppendInlined(int depth, bool as_callee,
-                              InlineBudget* budget, std::string* out,
-                              std::vector<BlockStart>* block_starts) const {
+void FlowGraph::AppendInlined(int depth, bool as_callee, InlineBudget* budget,
+                              std::string* out,
+                              std::vector<BlockStart>* block_starts,
+                              std::vector<Expansion>* trace) const {
   const size_t start = out->size();
   auto block_start = block_starts_.begin();
   // Appends the bytes from `position` up to `end`, and notes the basic blocks
@@ -1743,8 +1755,11 @@ void FlowGraph::AppendInlined(int depth, bool as_callee,
     // In place of a call the callee without its return, in place of a branch
     // all of it.
     const size_t callee_start = out->size();
+    if (trace) {
+      trace->push_back({this, target, &transfer, depth});
+    }
     target->AppendInlined(depth + 1, /*as_callee=*/transfer.call, budget, out,
-                          nullptr);
+                          nullptr, trace);
     RemoveReturnAddressSave(out, callee_start);
     // Nor is one that was pushed for the call and popped after it. The
     // callee reaches 16 bytes further into the stack because of it.
@@ -1795,13 +1810,15 @@ std::vector<FlowGraph::TransferTarget> FlowGraph::GetTransferTargets()
   return result;
 }
 
-std::string FlowGraph::GetInlinedBytes() const {
+std::string FlowGraph::GetInlinedBytes(
+    std::vector<Expansion>* trace) const {
   std::string inlined;
   inlined.reserve(raw_bytes_.size());
   std::vector<BlockStart> block_starts;
   InlineBudget budget = {kMaxInlinedBytesPerFunction +
                          kMaxInlinedBytesPerByte * raw_bytes_.size()};
-  AppendInlined(0, /*as_callee=*/false, &budget, &inlined, &block_starts);
+  AppendInlined(0, /*as_callee=*/false, &budget, &inlined, &block_starts,
+                 trace);
   inlined_complete_ = !budget.exceeded;
   // Make the bytes position independent only now. An address can be put
   // together across what used to be a call, its page loaded in a fragment
@@ -1819,6 +1836,299 @@ std::string FlowGraph::GetInlinedBytes() const {
                    &bytes);
   }
   return bytes;
+}
+
+std::optional<Address> FlowGraph::LoadTarget(size_t offset,
+                                             uint32_t load) const {
+  // Recover the raw byte ranges of the vertices after fall-through merging.
+  // An omitted B .+4 creates a hole, but cannot write a register.
+  std::vector<Address> pcs;
+  std::vector<size_t> starts;
+  Address pc = entry_point_address_;
+  auto brk = raw_address_breaks_.begin();
+  for (size_t off = 0; off < raw_bytes_.size(); off += 4, pc += 4) {
+    if (brk != raw_address_breaks_.end() && brk->first == off) {
+      pc = (brk++)->second;
+    }
+    if (starts.size() < GetBasicBlockCount()) {
+      const Address next = GetAddress(starts.size());
+      if (pc > next) return std::nullopt;
+      if (pc == next) starts.push_back(off / 4);
+    }
+    pcs.push_back(pc);
+  }
+  if (starts.empty() || starts.front() != 0 ||
+      starts.size() != GetBasicBlockCount())
+    return std::nullopt;
+  const size_t index = offset / 4;
+  const Vertex block = std::upper_bound(starts.begin(), starts.end(), index) -
+                       starts.begin() - 1;
+  starts.push_back(pcs.size());
+  struct Path {
+    Vertex block;
+    size_t end;
+    uint32_t reg;
+    Address add;
+  };
+  std::vector<Path> pending = {{block, index, (load >> 5) & 31,
+                                Address((load >> 10) & 4095) << (load >> 30)}};
+  std::optional<Address> result;
+  int budget = 2048;
+  while (!pending.empty()) {
+    auto [v, i, reg, add] = pending.back();
+    pending.pop_back();
+    bool defined = false;
+    while (i > starts[v]) {
+      if (--budget < 0 || reg == 31) return std::nullopt;
+      --i;
+      const uint32_t w = WordAt(raw_bytes_, i * 4);
+      const uint32_t rd = w & 31;
+      if ((w & 0x1F000000) == 0x10000000) {  // ADR/ADRP
+        if (rd != reg) continue;
+        const uint32_t imm = (((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3);
+        const int64_t disp = static_cast<int64_t>(imm ^ 0x100000) - 0x100000;
+        const Address base =
+            w >> 31 ? (pcs[i] & ~Address{4095}) + disp * 4096 : pcs[i] + disp;
+        if (result && *result != base + add) return std::nullopt;
+        result = base + add;
+        defined = true;
+        break;
+      }
+      if ((w & 0xFF800000) == 0x91000000) {  // ADD Xd, Xn, #imm
+        if (rd == reg) {
+          reg = (w >> 5) & 31;
+          add += ((w >> 10) & 4095) << ((w & 0x400000) ? 12 : 0);
+        }
+        continue;
+      }
+      if ((w & 0xFFE0FFE0) == 0xAA0003E0) {  // MOV Xd, Xm
+        if (rd == reg) reg = (w >> 16) & 31;
+        continue;
+      }
+      // Neither the unsigned-offset nor the register-offset encoding writes
+      // its base back. GPR loads can still replace the tracked register.
+      if (((w & 0x3B000000) == 0x39000000 || (w & 0x3B200C00) == 0x38200800) &&
+          ((w & 0x04000000) || !(w & 0x00C00000) || rd != reg))
+        continue;
+      if (w == 0xD503201F || IsBranch(w) || (w & 0xFF000010) == 0x54000000 ||
+          (w & 0x7C000000) == 0x34000000 || (w & 0x5F000000) == 0x1E000000) {
+        // Scalar FP compares/arithmetic do not write a GPR. Conversions and
+        // FMOV can write Rd: conservatively stop if it names the register.
+        if ((w & 0x5F000000) == 0x1E000000 && rd == reg &&
+            (w & 0x5F207C00) != 0x1E204000 &&  // unary FP -> FP
+            (w & 0x5F203C00) != 0x1E202000)
+          return std::nullopt;  // FCMP
+        continue;
+      }
+      return std::nullopt;
+    }
+    if (defined) continue;
+    auto [pred, end] = boost::in_edges(v, graph_);
+    if (pred == end || GetAddress(v) == entry_point_address_)
+      return std::nullopt;
+    for (; pred != end; ++pred) {
+      const auto previous = boost::source(*pred, graph_);
+      pending.push_back({previous, starts[previous + 1], reg, add});
+    }
+  }
+  return result;
+}
+
+namespace {
+
+// The byte streams are compared in block address order. Require the match to
+// cover those same blocks, including the entry and every typed edge (parallel
+// edges count). The change flags alone only check counts and matched vertices.
+bool CorrespondingOwners(const FlowGraph& left, const FlowGraph& right) {
+  const FixedPoint* match = left.GetFixedPoint();
+  if (!match || match != right.GetFixedPoint() || match->GetPrimary() != &left ||
+      match->GetSecondary() != &right || match->GetFlags() != CHANGE_NONE ||
+      left.GetStringReferences() != right.GetStringReferences()) {
+    return false;
+  }
+  const size_t blocks = left.GetBasicBlockCount();
+  if (!blocks || blocks != right.GetBasicBlockCount() ||
+      match->GetBasicBlockFixedPoints().size() != blocks) {
+    return false;
+  }
+  constexpr int kEdgeTypes = FlowGraph::EDGE_UNCONDITIONAL |
+                             FlowGraph::EDGE_TRUE | FlowGraph::EDGE_FALSE |
+                             FlowGraph::EDGE_SWITCH;
+  const auto successors = [&](const FlowGraph& owner, FlowGraph::Vertex v) {
+    std::vector<std::pair<FlowGraph::Vertex, int>> result;
+    const auto& graph = owner.GetGraph();
+    for (auto [edge, end] = boost::out_edges(v, graph); edge != end; ++edge) {
+      result.emplace_back(boost::target(*edge, graph),
+                          owner.GetFlags(*edge) & kEdgeTypes);
+    }
+    std::sort(result.begin(), result.end());
+    return result;
+  };
+  for (const auto& block : match->GetBasicBlockFixedPoints()) {
+    const auto v = block.GetPrimaryVertex();
+    if (v != block.GetSecondaryVertex() ||
+        (left.GetAddress(v) == left.GetEntryPointAddress()) !=
+            (right.GetAddress(v) == right.GetEntryPointAddress()) ||
+        successors(left, v) != successors(right, v)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+Address FlowGraph::RawAddress(size_t offset) const {
+  auto next = std::upper_bound(
+      raw_address_breaks_.begin(), raw_address_breaks_.end(), offset,
+      [](size_t off, const auto& brk) { return off < brk.first; });
+  if (next == raw_address_breaks_.begin()) return entry_point_address_ + offset;
+  const auto& [start, address] = *std::prev(next);
+  return address + (offset - start);
+}
+
+bool FlowGraph::IsTransparentOutlinedLeaf() const {
+  // An unmatched leaf can stand for the same instructions in the caller
+  // without a match to vouch for its strings, calls or jumps. Limit this to
+  // register operations whose complete encodings survive normalization.
+  if (GetFixedPoint() || GetStringReferences() != 1 ||
+      GetBasicBlockCount() != 1 || boost::num_edges(graph_) != 0 ||
+      !call_targets_.empty() || !branch_targets_.empty() ||
+      LastWord(raw_bytes_) != kReturn) {
+    return false;
+  }
+  for (size_t i = 0; i + 4 < raw_bytes_.size(); i += 4) {
+    const uint32_t w = WordAt(raw_bytes_, i);
+    if ((w & 0x1F000000) != 0x0A000000 &&  // logical (shifted register)
+        (w & 0x1F200000) != 0x0B000000) {   // ADD/SUB (shifted register)
+      return false;
+    }
+    // Inlining can remove copies of the link register around a call; a
+    // calculation on the return address itself is sensitive to outlining.
+    if ((w & 31) == 30 || ((w >> 5) & 31) == 30 || ((w >> 16) & 31) == 30) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool FlowGraph::CorrespondingExpansions(const std::vector<Expansion>& left,
+                                        const std::vector<Expansion>& right) {
+  if (left.size() != right.size()) return false;
+  std::set<const FlowGraph*> checked;
+  std::map<const FlowGraph*, std::map<Address, Address>> matched_sites;
+  for (size_t i = 0; i < left.size(); ++i) {
+    const auto& a = left[i];
+    const auto& b = right[i];
+    const FixedPoint* caller = a.caller->GetFixedPoint();
+    const FixedPoint* callee = a.callee->GetFixedPoint();
+    if (a.depth != b.depth || a.site->call != b.site->call ||
+        !caller || caller->GetSecondary() != b.caller ||
+        !callee || callee->GetSecondary() != b.callee ||
+        (checked.insert(a.callee).second &&
+         !CorrespondingOwners(*a.callee, *b.callee))) {
+      return false;
+    }
+    // Check the actual instruction correspondence as well as traversal
+    // order: calling the same helper earlier or later is not evidence.
+    auto [sites, first] = matched_sites.try_emplace(a.caller);
+    if (first) {
+      for (const auto& block : caller->GetBasicBlockFixedPoints()) {
+        // A partial LCS can align a call moved past an unmatched instruction.
+        // Index only blocks whose full sequence of retained instructions maps.
+        const auto& instructions = block.GetInstructionMatches();
+        const int count = static_cast<int>(instructions.size());
+        if (count != a.caller->GetInstructionCount(block.GetPrimaryVertex()) ||
+            count != b.caller->GetInstructionCount(block.GetSecondaryVertex())) {
+          continue;
+        }
+        for (const auto& [one, two] : instructions) {
+          auto [it, inserted] =
+              sites->second.emplace(one->GetAddress(), two->GetAddress());
+          if (!inserted && it->second != two->GetAddress()) return false;
+        }
+      }
+    }
+    const auto paired = sites->second.find(a.caller->RawAddress(a.site->offset));
+    if (paired == sites->second.end() ||
+        paired->second != b.caller->RawAddress(b.site->offset)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
+    const FlowGraph& other) const {
+  if (!position_independent_ || !other.position_independent_ ||
+      GetStringReferences() != other.GetStringReferences())
+    return {};
+  std::vector<Expansion> traces[2];
+  const std::string left = GetInlinedBytes(&traces[0]);
+  const std::string right = other.GetInlinedBytes(&traces[1]);
+  if (!inlined_complete_ || !other.inlined_complete_ ||
+      left.size() != right.size())
+    return {};
+  std::set<std::pair<uint32_t, uint32_t>> differences;
+  for (size_t i = 0; i < left.size(); i += 4) {
+    const uint32_t a = WordAt(left, i), b = WordAt(right, i);
+    if (a == b) continue;
+    // LDR Wt/Xt or LDRSW Xt, [Xn, #offset]. Excluding SP also excludes
+    // words manufactured by stack rebasing and by page/literal folding.
+    const uint32_t op = a & 0xFFC00000;
+    if ((op != 0xB9400000 && op != 0xF9400000 && op != 0xB9800000) ||
+        ((a >> 5) & 31) == 31 || ((a ^ b) & ~0x003FFC00))
+      return {};
+    differences.emplace(a, b);
+  }
+  if (differences.empty() || !CorrespondingOwners(*this, other)) return {};
+
+  std::set<const FlowGraph*> owners[2] = {{this}, {&other}};
+  for (int side = 0; side < 2; ++side) {
+    for (const auto& expansion : traces[side]) {
+      // ThroughJumpThunks bypasses intermediate owners. Their
+      // correspondence was not recorded, so don't claim evidence for them.
+      if (expansion.site->target != expansion.callee->GetEntryPointAddress()) {
+        return {};
+      }
+      owners[side].insert(expansion.callee);
+    }
+    std::erase_if(traces[side], [](const Expansion& e) {
+      return e.site->call && e.callee->IsTransparentOutlinedLeaf();
+    });
+    for (const FlowGraph* owner : owners[side]) {
+      if (!owner->has_complete_instruction_bytes_) return {};
+    }
+  }
+  if (!CorrespondingExpansions(traces[0], traces[1])) return {};
+  std::vector<LoadSite> result;
+  uint32_t index = 0;
+  for (const auto& [a, b] : differences) {
+    for (int side = 0; side < 2; ++side) {
+      const uint32_t wanted = side == 0 ? a : b;
+      const size_t before = result.size();
+      // Each raw occurrence in an expanded owner is a possible source.
+      // Equality requires independent evidence for every occurrence.
+      for (const FlowGraph* owner : owners[side]) {
+        Address ea = owner->entry_point_address_;
+        auto next = owner->raw_address_breaks_.begin();
+        for (size_t off = 0; off < owner->raw_bytes_.size();
+             off += 4, ea += 4) {
+          if (next != owner->raw_address_breaks_.end() && next->first == off) {
+            ea = (next++)->second;
+          }
+          if (WordAt(owner->raw_bytes_, off) == wanted) {
+            auto target = owner->LoadTarget(off, wanted);
+            if (!target) return {};
+            result.push_back({side + 1, index, ea, wanted, *target});
+          }
+        }
+      }
+      if (result.size() == before) return {};
+    }
+    ++index;
+  }
+  return result;
 }
 
 uint64_t FlowGraph::GetHashWithInlinedCallees() const {
