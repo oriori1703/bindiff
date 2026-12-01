@@ -2024,6 +2024,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       if ((w & 0xBFF8FC00) == 0x0F00E400) continue;
       // Scalar ADDP Dd, Vn.2D writes Dd, not Xd.
       if ((w & 0xFFFFFC00) == 0x5EF1B800) continue;
+      // ADDV Sd, Vn.4S sums four lanes into Sd and preserves all GPRs.
+      if ((w & 0xFFFFFC00) == 0x4EB1B800) continue;
       // ADD Vd.2D, Vn.2D, Vm.2D writes only the SIMD destination.
       if ((w & 0xFFE0FC00) == 0x4EE08400) continue;
       // MLA Vd.4S, Vn.4S, Vm.4S accumulates into Vd and preserves all GPRs.
