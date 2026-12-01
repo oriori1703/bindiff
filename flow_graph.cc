@@ -1882,6 +1882,27 @@ unsigned LoadSiteScale(uint32_t word) {
   }
 }
 
+// Scalar FP instructions can also write Wd/Xd (moves and conversions). Only
+// cross an instruction naming the traced register if the destination is known
+// to be in the FP register file, or the instruction only sets flags.
+bool ScalarFpPreservesGpr(uint32_t word, uint32_t reg) {
+  if ((word & 0xFF800000) == 0x1F000000) return true;  // S/D fused multiply-add
+  if ((word & 0x5F000000) != 0x1E000000) return false;
+  if ((word & 31) != reg) return true;
+  if ((word & 0x5F207C00) == 0x1E204000 ||  // unary FP -> FP
+      (word & 0x5F203C00) == 0x1E202000) {  // FCMP
+    return true;
+  }
+  const uint32_t op = word & 0xFFFFFC00;
+  if (op == 0x1E270000 || op == 0x9E670000) return true;  // FMOV S<-W, D<-X
+  if ((word & 0xFFA00000) != 0x1E200000) return false;
+  // The S/D two-source arithmetic, conditional select and immediate forms.
+  // The prefix excludes fixed-point conversions, whose scale overlaps the
+  // opcode bits below.
+  return ((word & 0xC00) == 0x800 && ((word >> 12) & 15) <= 8) ||
+         (word & 0xC00) == 0xC00 || (word & 0x1FE0) == 0x1000;
+}
+
 }  // namespace
 
 std::optional<Address> FlowGraph::LoadTarget(size_t offset,
@@ -1957,13 +1978,7 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
           ((w & 0x04000000) || !(w & 0x00C00000) || rd != reg))
         continue;
       if (w == 0xD503201F || IsBranch(w) || (w & 0xFF000010) == 0x54000000 ||
-          (w & 0x7C000000) == 0x34000000 || (w & 0x5F000000) == 0x1E000000) {
-        // Scalar FP compares/arithmetic do not write a GPR. Conversions and
-        // FMOV can write Rd: conservatively stop if it names the register.
-        if ((w & 0x5F000000) == 0x1E000000 && rd == reg &&
-            (w & 0x5F207C00) != 0x1E204000 &&  // unary FP -> FP
-            (w & 0x5F203C00) != 0x1E202000)
-          return std::nullopt;  // FCMP
+          (w & 0x7C000000) == 0x34000000 || ScalarFpPreservesGpr(w, reg)) {
         continue;
       }
       return std::nullopt;

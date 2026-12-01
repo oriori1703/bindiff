@@ -540,6 +540,45 @@ TEST(FlowGraphFromProtoTest, LoadSitesRejectOtherLoadStoreEncodings) {
   EXPECT_TRUE(CompareLoadWords(0x3DC00900, 0x3DC00D01).empty());
 }
 
+TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
+  const auto trace = [](uint32_t instruction) {
+    const auto binary = [instruction](uint32_t load) {
+      return LoadedBinary(
+          {{0x1000, {kAdrpX8, kAddX8X8, instruction, load, kRet}}});
+    };
+    auto left = binary(0xFD400900);   // LDR D0, [X8, #16]
+    auto right = binary(0xFD400D00);  // LDR D0, [X8, #24]
+    FixedPoint pair(left.mutable_at(0x1000), right.mutable_at(0x1000));
+    PairBlocksInOrder(&pair);
+    return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000));
+  };
+  constexpr uint32_t fp_writes[] = {
+      0x1E210808,  // FMUL S8, S0, S1
+      0x1E601C28,  // FCSEL D8, D1, D0, NE
+      0x1E2E1008,  // FMOV S8, #1.0
+      0x1E2703E8,  // FMOV S8, WZR
+      0x9E670008,  // FMOV D8, X0
+      0x1F410408,  // FMADD D8, D0, D1, D1
+  };
+  for (uint32_t word : fp_writes) {
+    SCOPED_TRACE(word);
+    const auto sites = trace(word);
+    ASSERT_EQ(sites.size(), 2);
+    EXPECT_EQ(sites[0].target, 0x1123 + 16);
+    EXPECT_EQ(sites[1].target, 0x1123 + 24);
+  }
+  constexpr uint32_t gpr_writes[] = {
+      0x9E660008,  // FMOV X8, D0
+      0x1E260008,  // FMOV W8, S0 (also overwrites X8)
+      0x9E780008,  // FCVTZS X8, D0
+      0x1E19BC08,  // FCVTZU W8, S0, #17
+      0x9EAE0008,  // FMOV X8, V0.D[1]
+  };
+  for (uint32_t word : gpr_writes) {
+    EXPECT_TRUE(trace(word).empty()) << word;
+  }
+}
+
 TEST(FlowGraphFromProtoTest, LoadSitesRequireMappedTypedEdgesAndEntry) {
   const auto graph = [](uint32_t load, int target, int entry, bool swap_types) {
     return LoadedFunction(
