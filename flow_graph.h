@@ -349,7 +349,13 @@ class FlowGraph {
     const Transfer* site;
     int depth;
   };
-  std::string GetInlinedBytes(std::vector<Expansion>* trace = nullptr) const;
+  struct ExpansionTrace {
+    std::vector<Expansion> expansions;
+    bool unexpanded_thunk = false;
+  };
+  std::string GetInlinedBytes(ExpansionTrace* trace = nullptr) const;
+  static bool CorrespondingJumpThunks(const Expansion& left,
+                                     const Expansion& right);
   static bool CorrespondingExpansions(const std::vector<Expansion>& left,
                                       const std::vector<Expansion>& right);
   // How many more bytes may be added by putting callees in place, and
@@ -358,6 +364,11 @@ class FlowGraph {
     size_t bytes;
     bool exceeded = false;
   };
+  struct JumpThunk {
+    Address destination;
+    uint32_t reg;
+  };
+  std::optional<JumpThunk> DecodeJumpThunk() const;
   // The function a call of this one ends up in: this function, unless it is
   // nothing but a jump to a fixed address, as the linker puts between a
   // branch and a target that is out of its reach (ADRP, ADD, BR).
@@ -368,7 +379,7 @@ class FlowGraph {
   // given, receives where in `out` the basic blocks of this function start.
   void AppendInlined(int depth, bool as_callee, InlineBudget* budget,
                      std::string* out, std::vector<BlockStart>* block_starts,
-                     std::vector<Expansion>* trace = nullptr) const;
+                     ExpansionTrace* trace = nullptr) const;
 
   Graph graph_;
   AddressToLevelMap level_for_call_;
@@ -384,6 +395,9 @@ class FlowGraph {
   bool position_independent_ = false;
   // True only for imported AArch64 code with whole words for every instruction.
   bool has_complete_instruction_bytes_ = false;
+  // The original block covers exactly three consecutive words, and any
+  // exported call target belongs to its final instruction (possibly a BR).
+  bool has_jump_thunk_layout_ = false;
   // Memoized GetHashWithCallees() per depth, valid if the bit is set.
   mutable std::array<uint64_t, kCalleeHashDepth> callee_hashes_ = {};
   mutable uint8_t callee_hashes_valid_ = 0;

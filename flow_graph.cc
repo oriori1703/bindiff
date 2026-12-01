@@ -306,6 +306,7 @@ void MergeFallThroughBasicBlocks(size_t entry_vertex,
 // a call to it, see FlowGraph::GetHashWithInlinedCallees(), and whose effect
 // on the page registers is followed through a call to it.
 constexpr size_t kMaxInlinedBytes = 4 * 24;
+constexpr int kMaxJumpThunkHops = 4;
 
 uint32_t LastWordOf(const std::string& bytes) {
   if (bytes.size() < 4) {
@@ -761,6 +762,7 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
   std::vector<Transfer> transfers;
   std::string function_raw_bytes;
   Address next_raw_address = flow_graph->entry_point_address_;
+  bool valid_thunk_sites = true;
   std::vector<FlowGraph::BlockStart> block_starts;
   const std::vector<uint32_t> page_registers_on_entry =
       PageRegistersOnEntry(proto, proto_flow_graph, encoder);
@@ -847,6 +849,7 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
             call_graph.GetVertex(*encoded.branch_target) ==
                 CallGraph::kInvalidVertex;
         if (jumps_to_next) {
+          valid_thunk_sites = false;
           basic_block_bytes.resize(basic_block_bytes.size() - 4);
         } else if (proto_instruction.raw_bytes().size() == 4 &&
                    (encoded.call_target ||
@@ -891,10 +894,15 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
           }
         }
 
-        if (proto_instruction.call_target_size() > 0 &&
-            vertex_info.call_target_start_ ==
-                std::numeric_limits<uint32_t>::max()) {
-          vertex_info.call_target_start_ = flow_graph->call_targets_.size();
+        if (proto_instruction.call_target_size() > 0) {
+          if (computed_instruction_address !=
+              flow_graph->entry_point_address_ + 12) {
+            valid_thunk_sites = false;
+          }
+          if (vertex_info.call_target_start_ ==
+              std::numeric_limits<uint32_t>::max()) {
+            vertex_info.call_target_start_ = flow_graph->call_targets_.size();
+          }
         }
         for (int i = 0; i < proto_instruction.call_target_size(); ++i) {
           flow_graph->call_targets_.push_back(proto_instruction.call_target(i));
@@ -946,6 +954,10 @@ absl::StatusOr<std::unique_ptr<FlowGraph>> FlowGraph::FromProto(
       }
     }
     flow_graph->transfers_.shrink_to_fit();
+    flow_graph->has_jump_thunk_layout_ =
+        valid_thunk_sites && flow_graph->has_complete_instruction_bytes_ &&
+        temp_vertices.size() == 1 && function_raw_bytes.size() == 12 &&
+        flow_graph->raw_address_breaks_.empty();
     flow_graph->raw_bytes_ = std::move(function_raw_bytes);
     flow_graph->block_starts_ = std::move(block_starts);
   }
@@ -1660,31 +1672,42 @@ bool FlowGraph::IsInlineCandidate() const {
           FindReturnAddressCopy(raw_bytes_, 0) != std::string::npos);
 }
 
+std::optional<FlowGraph::JumpThunk> FlowGraph::DecodeJumpThunk() const {
+  if (raw_bytes_.size() != 12) return std::nullopt;
+  const uint32_t page = WordAt(raw_bytes_, 0);
+  const uint32_t offset = WordAt(raw_bytes_, 4);
+  const uint32_t reg = page & 0x1F;
+  // ADRP Xr, page; ADD Xr, Xr, #offset; BR Xr
+  if ((page & 0x9F000000) != 0x90000000 ||
+      (offset & 0xFFC00000) != 0x91000000 || (offset & 0x1F) != reg ||
+      ((offset >> 5) & 0x1F) != reg ||
+      WordAt(raw_bytes_, 8) != (0xD61F0000 | reg << 5)) {
+    return std::nullopt;
+  }
+  const uint32_t imm = (((page >> 5) & 0x7FFFF) << 2) | ((page >> 29) & 3);
+  const int64_t pages = static_cast<int64_t>(imm ^ 0x100000) - 0x100000;
+  return JumpThunk{(entry_point_address_ & ~Address{0xFFF}) + pages * 4096 +
+                       ((offset >> 10) & 0xFFF),
+                   reg};
+}
+
+namespace {
+// Unlike a Transfer, a decoded ADRP/ADD destination is not guaranteed to
+// have a call graph vertex. Never index the graph with kInvalidVertex.
+const FlowGraph* FindThunkDestination(const CallGraph& graph, Address address) {
+  const auto vertex = graph.GetVertex(address);
+  return vertex == CallGraph::kInvalidVertex ? nullptr
+                                             : graph.GetFlowGraph(vertex);
+}
+}  // namespace
+
 const FlowGraph* FlowGraph::ThroughJumpThunks() const {
   const FlowGraph* function = this;
-  for (int i = 0; i < 4; ++i) {
-    const std::string& bytes = function->raw_bytes_;
-    if (bytes.size() != 12) {
-      break;
-    }
-    const uint32_t page = WordAt(bytes, 0);
-    const uint32_t offset = WordAt(bytes, 4);
-    const uint32_t reg = page & 0x1F;
-    // ADRP Xr, page; ADD Xr, Xr, #offset; BR Xr
-    if ((page & 0x9F000000) != 0x90000000 ||
-        (offset & 0xFFC00000) != 0x91000000 || (offset & 0x1F) != reg ||
-        ((offset >> 5) & 0x1F) != reg ||
-        WordAt(bytes, 8) != (0xD61F0000 | reg << 5)) {
-      break;
-    }
-    const int64_t pages =
-        static_cast<int64_t>(
-            ((((page >> 5) & 0x7FFFF) << 2 | ((page >> 29) & 3)) ^ 0x100000)) -
-        0x100000;
-    const Address destination =
-        (function->entry_point_address_ & ~Address{0xFFF}) + pages * 4096 +
-        ((offset >> 10) & 0xFFF);
-    const FlowGraph* next = call_graph_->GetFlowGraph(destination);
+  for (int i = 0; i < kMaxJumpThunkHops; ++i) {
+    const auto thunk = function->DecodeJumpThunk();
+    if (!thunk) break;
+    const FlowGraph* next =
+        FindThunkDestination(*call_graph_, thunk->destination);
     if (next == nullptr || next == function) {
       break;
     }
@@ -1696,7 +1719,7 @@ const FlowGraph* FlowGraph::ThroughJumpThunks() const {
 void FlowGraph::AppendInlined(int depth, bool as_callee, InlineBudget* budget,
                               std::string* out,
                               std::vector<BlockStart>* block_starts,
-                              std::vector<Expansion>* trace) const {
+                              ExpansionTrace* trace) const {
   const size_t start = out->size();
   auto block_start = block_starts_.begin();
   // Appends the bytes from `position` up to `end`, and notes the basic blocks
@@ -1715,11 +1738,14 @@ void FlowGraph::AppendInlined(int depth, bool as_callee, InlineBudget* budget,
     out->append(raw_bytes_, position, end - position);
   };
   for (const Transfer& transfer : transfers_) {
-    const FlowGraph* target = call_graph_->GetFlowGraph(transfer.target);
-    if (target != nullptr) {
-      target = target->ThroughJumpThunks();
-    }
+    const FlowGraph* direct = call_graph_->GetFlowGraph(transfer.target);
+    const FlowGraph* target = direct ? direct->ThroughJumpThunks() : nullptr;
     if (target == nullptr || target == this || !target->IsInlineCandidate()) {
+      // The normalized call alone cannot vouch for an unresolved thunk or
+      // for what it reached. Leave ordinary matching unchanged.
+      if (trace && direct && direct->DecodeJumpThunk()) {
+        trace->unexpanded_thunk = true;
+      }
       continue;
     }
     if (depth >= kMaxInlineDepth ||
@@ -1756,7 +1782,7 @@ void FlowGraph::AppendInlined(int depth, bool as_callee, InlineBudget* budget,
     // all of it.
     const size_t callee_start = out->size();
     if (trace) {
-      trace->push_back({this, target, &transfer, depth});
+      trace->expansions.push_back({this, target, &transfer, depth});
     }
     target->AppendInlined(depth + 1, /*as_callee=*/transfer.call, budget, out,
                           nullptr, trace);
@@ -1810,8 +1836,7 @@ std::vector<FlowGraph::TransferTarget> FlowGraph::GetTransferTargets()
   return result;
 }
 
-std::string FlowGraph::GetInlinedBytes(
-    std::vector<Expansion>* trace) const {
+std::string FlowGraph::GetInlinedBytes(ExpansionTrace* trace) const {
   std::string inlined;
   inlined.reserve(raw_bytes_.size());
   std::vector<BlockStart> block_starts;
@@ -2012,6 +2037,40 @@ bool FlowGraph::IsTransparentOutlinedLeaf() const {
   return true;
 }
 
+bool FlowGraph::CorrespondingJumpThunks(const Expansion& left,
+                                       const Expansion& right) {
+  Address target1 = left.site->target;
+  Address target2 = right.site->target;
+  for (int hops = 0; target1 != left.callee->entry_point_address_ ||
+                     target2 != right.callee->entry_point_address_; ++hops) {
+    const auto* a = FindThunkDestination(*left.caller->call_graph_, target1);
+    const auto* b = FindThunkDestination(*right.caller->call_graph_, target2);
+    if (!a || !b || a == left.callee || b == right.callee ||
+        hops == kMaxJumpThunkHops || !a->has_jump_thunk_layout_ ||
+        !b->has_jump_thunk_layout_ || !CorrespondingOwners(*a, *b) ||
+        boost::num_edges(a->graph_) != 0 || a->GetStringReferences() != 1 ||
+        a->call_targets_.size() != b->call_targets_.size()) {
+      return false;
+    }
+    const auto one = a->DecodeJumpThunk();
+    const auto two = b->DecodeJumpThunk();
+    if (!one || !two || one->reg == 31 || one->reg != two->reg) return false;
+    // Some exporters annotate BR as a tail call. If present, that reference
+    // must corroborate the destination decoded independently on each side.
+    if (!a->call_targets_.empty() &&
+        (a->call_targets_.size() != 1 ||
+         a->call_targets_.front() != one->destination ||
+         b->call_targets_.front() != two->destination)) {
+      return false;
+    }
+    target1 = one->destination;
+    target2 = two->destination;
+  }
+  // ThroughJumpThunks can stop at a cycle, an unknown target or its hop
+  // limit. A remaining thunk is not a verified terminal owner.
+  return !left.callee->DecodeJumpThunk() && !right.callee->DecodeJumpThunk();
+}
+
 bool FlowGraph::CorrespondingExpansions(const std::vector<Expansion>& left,
                                         const std::vector<Expansion>& right) {
   if (left.size() != right.size()) return false;
@@ -2051,7 +2110,8 @@ bool FlowGraph::CorrespondingExpansions(const std::vector<Expansion>& left,
     }
     const auto paired = sites->second.find(a.caller->RawAddress(a.site->offset));
     if (paired == sites->second.end() ||
-        paired->second != b.caller->RawAddress(b.site->offset)) {
+        paired->second != b.caller->RawAddress(b.site->offset) ||
+        !CorrespondingJumpThunks(a, b)) {
       return false;
     }
   }
@@ -2063,10 +2123,11 @@ std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
   if (!position_independent_ || !other.position_independent_ ||
       GetStringReferences() != other.GetStringReferences())
     return {};
-  std::vector<Expansion> traces[2];
+  ExpansionTrace traces[2];
   const std::string left = GetInlinedBytes(&traces[0]);
   const std::string right = other.GetInlinedBytes(&traces[1]);
   if (!inlined_complete_ || !other.inlined_complete_ ||
+      traces[0].unexpanded_thunk || traces[1].unexpanded_thunk ||
       left.size() != right.size())
     return {};
   std::set<std::pair<uint32_t, uint32_t>> differences;
@@ -2085,22 +2146,20 @@ std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
 
   std::set<const FlowGraph*> owners[2] = {{this}, {&other}};
   for (int side = 0; side < 2; ++side) {
-    for (const auto& expansion : traces[side]) {
-      // ThroughJumpThunks bypasses intermediate owners. Their
-      // correspondence was not recorded, so don't claim evidence for them.
-      if (expansion.site->target != expansion.callee->GetEntryPointAddress()) {
-        return {};
-      }
+    for (const auto& expansion : traces[side].expansions) {
       owners[side].insert(expansion.callee);
     }
-    std::erase_if(traces[side], [](const Expansion& e) {
-      return e.site->call && e.callee->IsTransparentOutlinedLeaf();
+    std::erase_if(traces[side].expansions, [](const Expansion& e) {
+      return e.site->call && e.site->target == e.callee->GetEntryPointAddress() &&
+             e.callee->IsTransparentOutlinedLeaf();
     });
     for (const FlowGraph* owner : owners[side]) {
       if (!owner->has_complete_instruction_bytes_) return {};
     }
   }
-  if (!CorrespondingExpansions(traces[0], traces[1])) return {};
+  if (!CorrespondingExpansions(traces[0].expansions, traces[1].expansions)) {
+    return {};
+  }
   std::vector<LoadSite> result;
   uint32_t index = 0;
   for (const auto& [a, b] : differences) {

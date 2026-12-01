@@ -382,7 +382,8 @@ class LoadedBinary {
   explicit LoadedBinary(
       std::initializer_list<std::pair<Address, std::vector<uint32_t>>>
           functions, const std::map<Address, std::string>& strings = {},
-      const std::map<Address, std::string>& raw_overrides = {}) {
+      const std::map<Address, std::string>& raw_overrides = {},
+      const std::map<Address, Address>& call_targets = {}) {
     BinExport2 proto;
     proto.mutable_meta_information()->set_architecture_name("ARM-64");
     proto.add_mnemonic()->set_name("INSN");
@@ -399,6 +400,10 @@ class LoadedBinary {
           proto.add_string_table(s->second);
         }
         auto* proto_instruction = proto.add_instruction();
+        if (auto ref = call_targets.find(instruction_address);
+            ref != call_targets.end()) {
+          proto_instruction->add_call_target(ref->second);
+        }
         proto_instruction->set_address(instruction_address);
         proto_instruction->set_mnemonic_index(0);
         std::string raw_bytes;
@@ -535,6 +540,91 @@ TEST(FlowGraphFromProtoTest, LoadSitesCheckEveryNestedOwner) {
   EXPECT_EQ(compare("second", false, true), 0);
   EXPECT_EQ(compare("first", true, true), 0);
   EXPECT_EQ(compare("first", false, false), 0);
+}
+
+std::vector<uint32_t> ThunkWords(Address pc, Address target, uint32_t reg) {
+  const uint32_t pages = (target >> 12) - (pc >> 12);
+  return {0x90000000 | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5) |
+              reg,
+          0x91000000 | (static_cast<uint32_t>(target & 4095) << 10) |
+              (reg << 5) | reg,
+          0xd61f0000 | (reg << 5)};
+}
+
+// The caller uses a load whose field is checked later, then makes a call
+// through two thunks (one forward, one backward) to a small matched leaf.
+struct ThunkChain {
+  Address first = 0x3200;
+  Address second = 0x4100;
+  Address leaf = 0x2280;
+  uint32_t reg = 16;
+  bool direct = false;
+  bool missing_bytes = false;
+  Address target_override = 0;
+  bool wrong_reference = false;
+  bool extra_string = false;
+
+  LoadedBinary Load(uint32_t displacement) const {
+    const Address destination = target_override ? target_override : leaf;
+    auto thunk = ThunkWords(second, destination, reg);
+    std::map<Address, std::string> bytes, strings;
+    if (missing_bytes) {
+      thunk.push_back(kNop);
+      bytes[second + 12] = "";
+    }
+    if (extra_string) strings[second] = "different";
+    return LoadedBinary(
+        {{0x1000, {kAdrpX8, kAddX8X8, displacement,
+                   BlTo(0x100c, direct ? leaf : first), kRet}},
+         {leaf, {kMovX0X1, kRet}}, {0x2800, {kMovX0X1, kRet}},
+         {first, ThunkWords(first, second, 16)}, {second, thunk}},
+        strings, bytes,
+        {{first + 8, second}, {second + 8, wrong_reference ? first : destination}});
+  }
+};
+
+std::vector<FlowGraph::LoadSite> CompareThunkChains(
+    const ThunkChain& left, const ThunkChain& right,
+    bool pair_second = true, int second_flags = CHANGE_NONE) {
+  auto one = left.Load(kLdrX0X8);
+  auto two = right.Load(kLdrX0X8 + (1 << 10));
+  FixedPoint caller(one.mutable_at(0x1000), two.mutable_at(0x1000));
+  FixedPoint first(one.mutable_at(left.first), two.mutable_at(right.first));
+  FixedPoint second(one.mutable_at(left.second), two.mutable_at(right.second));
+  FixedPoint leaf(one.mutable_at(left.leaf), two.mutable_at(right.leaf));
+  PairBlocksInOrder(&caller);
+  PairBlocksInOrder(&first);
+  if (pair_second) PairBlocksInOrder(&second);
+  second.SetFlags(second_flags);
+  PairBlocksInOrder(&leaf);
+  return one.at(0x1000).GetDifferingLoadSites(two.at(0x1000));
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesVerifyBothThunkChainsAtThePairedCall) {
+  const auto sites = CompareThunkChains({}, {.first = 0x3350, .second = 0x5120,
+                                             .leaf = 0x2340});
+  ASSERT_EQ(sites.size(), 2);
+  // Only candidate sites: don't erase the field displacement or conflate
+  // different effective addresses for the downstream object check.
+  EXPECT_EQ(sites[0].target, 0x1133);
+  EXPECT_EQ(sites[1].target, 0x113b);
+
+  EXPECT_TRUE(CompareThunkChains({}, {.direct = true}).empty());
+  EXPECT_TRUE(CompareThunkChains({}, {.reg = 17}).empty());
+  EXPECT_TRUE(CompareThunkChains({}, {}, /*pair_second=*/false).empty());
+  EXPECT_TRUE(CompareThunkChains({}, {}, true, CHANGE_CALLS).empty());
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesRequireCompleteResolvedThunkHops) {
+  EXPECT_TRUE(CompareThunkChains({}, {.missing_bytes = true}).empty());
+  EXPECT_TRUE(CompareThunkChains({}, {.extra_string = true}).empty());
+  EXPECT_TRUE(CompareThunkChains({}, {.wrong_reference = true}).empty());
+  // Same instructions at a different, unmatched owner.
+  EXPECT_TRUE(CompareThunkChains({}, {.target_override = 0x2800}).empty());
+  // No flow graph at the decoded destination, on one or both sides.
+  EXPECT_TRUE(CompareThunkChains({}, {.target_override = 0x7800}).empty());
+  EXPECT_TRUE(CompareThunkChains({.target_override = 0x7800},
+                                 {.target_override = 0x7800}).empty());
 }
 
 TEST(FlowGraphFromProtoTest, LoadSitesCheckHelperAtEachCallPosition) {
