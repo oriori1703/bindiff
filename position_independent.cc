@@ -50,6 +50,63 @@ std::string EncodedWord(uint32_t word) {
           static_cast<char>(word >> 16), static_cast<char>(word >> 24)};
 }
 
+// What an instruction does with a general purpose register, as far as it is
+// certain: anything not known to leave the register alone or to replace its
+// value without looking at it counts as a use.
+enum class RegisterUse { kNone, kOverwritten, kUsed };
+
+RegisterUse UseOfRegister(uint32_t word, uint32_t reg) {
+  const bool rd = (word & 0x1F) == reg;
+  const bool rn = ((word >> 5) & 0x1F) == reg;
+  const bool rt2 = ((word >> 10) & 0x1F) == reg;
+  const bool rm = ((word >> 16) & 0x1F) == reg;
+  const bool vector = word & 0x04000000;
+  const auto written = [rd]() {
+    return rd ? RegisterUse::kOverwritten : RegisterUse::kNone;
+  };
+  if (word == kNop) {
+    return RegisterUse::kNone;
+  }
+  if ((word & 0x1F000000) == 0x10000000) {  // ADR, ADRP
+    return written();
+  }
+  if ((word & 0x1F800000) == 0x12800000) {  // MOVN, MOVZ, MOVK
+    const uint32_t opc = (word >> 29) & 3;
+    return rd && opc != 0 && opc != 2 ? RegisterUse::kUsed : written();
+  }
+  if ((word & 0x1F000000) == 0x11000000 ||    // ADD, SUB with an immediate
+      (word & 0x1F000000) == 0x0A000000 ||    // AND, ORR, EOR, MOV of registers
+      (word & 0x1F200000) == 0x0B000000) {    // ADD, SUB of registers
+    const bool immediate = word & 0x10000000;
+    return rn || (!immediate && rm) ? RegisterUse::kUsed : written();
+  }
+  if ((word & 0x3B000000) == 0x18000000) {  // LDR (literal)
+    return vector || word >> 30 == 3 ? RegisterUse::kNone : written();
+  }
+  if ((word & 0x3B000000) == 0x39000000 ||    // Load/store, unsigned offset
+      (word & 0x3B200000) == 0x38000000) {    // The same, other offsets
+    if (rn) {
+      return RegisterUse::kUsed;
+    }
+    const bool store = (word & 0x00C00000) == 0;
+    const bool prefetch = (word & 0xC0C00000) == 0xC0800000;
+    if (vector || prefetch) {
+      return RegisterUse::kNone;
+    }
+    return rd && store ? RegisterUse::kUsed : written();
+  }
+  if ((word & 0x3A000000) == 0x28000000) {  // Load/store pair
+    if (rn) {
+      return RegisterUse::kUsed;
+    }
+    if (vector || (!rd && !rt2)) {
+      return RegisterUse::kNone;
+    }
+    return word & 0x00400000 ? RegisterUse::kOverwritten : RegisterUse::kUsed;
+  }
+  return RegisterUse::kUsed;
+}
+
 int64_t SignExtend(uint32_t value, int bits) {
   const uint32_t sign = uint32_t{1} << (bits - 1);
   return static_cast<int64_t>(value ^ sign) - static_cast<int64_t>(sign);
@@ -99,6 +156,15 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
   const bool rn_is_page = page_registers_ & (uint32_t{1} << rn);
   const uint32_t address_register = address_register_;
   address_register_ = kNoRegister;
+  if (unused_address_register_ != kNoRegister) {
+    const RegisterUse use = UseOfRegister(word, unused_address_register_);
+    if (use == RegisterUse::kOverwritten) {
+      LeaveOutUnusedAddress(out);
+    }
+    if (use != RegisterUse::kNone) {
+      unused_address_register_ = kNoRegister;
+    }
+  }
 
   if (word == kNop) {
     result.kind = Kind::kElided;
@@ -181,20 +247,34 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
   } else if ((word & 0x3B000000) == 0x39000000) {  // Load/store, unsigned imm
     if (rn_is_page) {
       masked = (masked & ~(kImm12 | kBaseRegister)) | kNoBase;
-    } else if (rn == address_register && (word & kImm12) == 0 &&
-               out->size() >= 4 &&
-               absl::string_view(*out).substr(out->size() - 4) ==
-                   EncodedWord(kAddressOf | rn)) {
-      // An address formed just before, for this access: where the offset
-      // allows, the linker leaves the ADD out and has the load or store add
-      // it to the page.
-      out->resize(out->size() - 4);
-      masked = (masked & ~(kImm12 | kBaseRegister)) | kNoBase;
     }
     // Everything but a store writes the register, the sign extending loads
     // included. A prefetch has a hint in its place.
     const bool store = (word & 0x00C00000) == 0;
     const bool prefetch = (word & 0xFFC00000) == 0xF9800000;
+    const bool general = !prefetch && !(word & 0x04000000);
+    if (!rn_is_page && rn != 31 && rn == address_register &&
+        (word & kImm12) == 0 && out->size() >= 4 &&
+        absl::string_view(*out).substr(out->size() - 4) ==
+            EncodedWord(kAddressOf | rn)) {
+      // An address formed just before, for this access: where the offset
+      // allows, the linker leaves the ADD out and has the load or store add
+      // it to the page. It does so only where nothing else uses the address,
+      // and only then is the access alone the same code: with the address
+      // left out, nothing says what the register holds from here on.
+      const uint32_t access = (masked & ~(kImm12 | kBaseRegister)) | kNoBase;
+      if (general && rd == rn) {
+        if (!store) {  // The load replaces the address
+          out->resize(out->size() - 4);
+          masked = access;
+        }
+      } else {
+        unused_address_register_ = rn;
+        unused_address_offset_ = out->size() - 4;
+        unused_address_access_ = masked;
+        unused_address_alone_ = access;
+      }
+    }
     if (!store && !prefetch && !(word & 0x04000000)) {
       page_registers_ &= ~(uint32_t{1} << rd);
     }
@@ -247,6 +327,18 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     out->push_back(static_cast<char>(masked >> 24));
   }
   return result;
+}
+
+void PositionIndependentEncoder::LeaveOutUnusedAddress(std::string* out) {
+  const size_t offset = unused_address_offset_;
+  const absl::string_view bytes(*out);
+  if (bytes.size() < offset + 8 ||
+      bytes.substr(offset, 4) !=
+          EncodedWord(kAddressOf | unused_address_register_) ||
+      bytes.substr(offset + 4, 4) != EncodedWord(unused_address_access_)) {
+    return;  // Other bytes than the ones the access was appended to
+  }
+  out->replace(offset, 8, EncodedWord(unused_address_alone_));
 }
 
 void PositionIndependentEncoder::EndCallerSavedRegisters() {

@@ -115,6 +115,7 @@ class PositionIndependentEncoder {
     stored_above_stack_ = false;
     frame_known_ = false;
     address_register_ = kNoRegister;
+    unused_address_register_ = kNoRegister;
   }
 
   // Ends the registers that do not survive a call of a function that keeps
@@ -153,6 +154,7 @@ class PositionIndependentEncoder {
   // that a register that is saved and restored is the page it was before.
   // Code is taken to store to such a place only through the stack pointer.
   void TrackStack(uint32_t word);
+  void LeaveOutUnusedAddress(std::string* out);
   void ForgetStack();
 
   bool aarch64_;
@@ -167,6 +169,15 @@ class PositionIndependentEncoder {
   // that an ADRP and an ADD or an ADR formed, see AppendWord().
   static constexpr uint32_t kNoRegister = 32;
   uint32_t address_register_ = kNoRegister;
+  // The register of an address that was formed for the one access through it
+  // that followed, as long as nothing has used the register since. Once it
+  // is given another value, the address was for that access alone and is
+  // left out of the bytes, see LeaveOutUnusedAddress(): where they are in
+  // the output, the access as it was appended, and the access alone.
+  uint32_t unused_address_register_ = kNoRegister;
+  size_t unused_address_offset_ = 0;
+  uint32_t unused_address_access_ = 0;
+  uint32_t unused_address_alone_ = 0;
   // A register stored relative to the stack pointer: where, as an offset
   // from the stack pointer at the last set_page_registers(), and whether it
   // held a page then, see page_registers_ and page_register_sources_.

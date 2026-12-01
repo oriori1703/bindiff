@@ -156,25 +156,69 @@ TEST(PositionIndependentEncoderTest, LinkerEncodingsOfAnAddressAreEqual) {
 // to the page itself, which depends on the offset.
 TEST(PositionIndependentEncoderTest, AddressForOneAccessIsTheAccess) {
   const std::string folded =
-      Encode(0x1000, {Adrp(8, 1), kNop, Ldr(0, 8, 0x1d0)});
-  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x2f8), Ldr(0, 8, 0)}),
-              Eq(folded));
-  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), Ldr(0, 9, 0)}),
+      Encode(0x1000, {Adrp(8, 1), kNop, Ldr(8, 8, 0x1d0)});
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x2f8), Ldr(8, 8, 0)}),
               Eq(folded));
   // ADR; NOP is the same address, and a load of a literal the same access.
-  EXPECT_THAT(Encode(0x1000, {/* ADR X8 */ 0x10000008, kNop, Ldr(0, 8, 0)}),
+  EXPECT_THAT(Encode(0x1000, {/* ADR X8 */ 0x10000008, kNop, Ldr(8, 8, 0)}),
               Eq(folded));
-  EXPECT_THAT(Encode(0x1000, {kNop, /* LDR X0, literal */ 0x58000800}),
+  EXPECT_THAT(Encode(0x1000, {kNop, /* LDR X8, literal */ 0x58000808}),
               Eq(folded));
   // Not an access to something behind the address, or through another
   // register, or after something else.
-  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x2f8), Ldr(0, 8, 8)}),
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x2f8), Ldr(8, 8, 8)}),
               Ne(folded));
-  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), Ldr(0, 8, 0)}),
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), Ldr(8, 8, 0)}),
               Ne(folded));
   EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x2f8), kRet,
-                              Ldr(0, 8, 0)}),
-              Ne(Encode(0x1000, {Adrp(8, 1), kNop, kRet, Ldr(0, 8, 0x1d0)})));
+                              Ldr(8, 8, 0)}),
+              Ne(Encode(0x1000, {Adrp(8, 1), kNop, kRet, Ldr(8, 8, 0x1d0)})));
+}
+
+// With the ADD left out, nothing says that its register holds the address.
+// The two are the same code only where nothing reads the register again.
+TEST(PositionIndependentEncoderTest, AddressThatIsUsedAgainIsKept) {
+  constexpr uint32_t kMovX9 = 0xD2800029;      // MOV X9, #1
+  constexpr uint32_t kStrX9 = 0xF9000049;      // STR X9, [X2]
+  constexpr uint32_t kLdrQ0X9 = 0x3DC00120;    // LDR Q0, [X9]
+  constexpr uint32_t kLdrQ0Page = 0x3DC02100;  // LDR Q0, [X8, #0x80]
+  // Another value in the register ends the address: the access alone.
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), kLdrQ0X9,
+                              kNop, Ldr(0, 1, 8), kMovX9, kRet}),
+              Eq(Encode(0x1000, {Adrp(8, 1), kNop, kLdrQ0Page, kNop,
+                                 Ldr(0, 1, 8), kMovX9, kRet})));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), kLdrQ0X9,
+                              Ldr(9, 1, 8), kRet}),
+              Eq(Encode(0x1000, {Adrp(8, 1), kNop, kLdrQ0Page, Ldr(9, 1, 8),
+                                 kRet})));
+  // A use of it does not: the register holds the address in one of them and
+  // what it held before in the other.
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), kLdrQ0X9,
+                              kStrX9, kRet}),
+              Ne(Encode(0x1000, {Adrp(8, 1), kNop, kLdrQ0Page, kStrX9,
+                                 kRet})));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), kLdrQ0X9,
+                              Ldr(0, 9, 8), kMovX9, kRet}),
+              Ne(Encode(0x1000, {Adrp(8, 1), kNop, kLdrQ0Page, Ldr(0, 9, 8),
+                                 kMovX9, kRet})));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), kLdrQ0X9,
+                              /* MOVK X9, #1 */ 0xF2800029, kRet}),
+              Ne(Encode(0x1000, {Adrp(8, 1), kNop, kLdrQ0Page, 0xF2800029,
+                                 kRet})));
+  // Nor does code that may use it where it cannot be seen: behind a call or
+  // a return, or at the end of what there is.
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), kLdrQ0X9,
+                              Bl(16), kMovX9, kRet}),
+              Ne(Encode(0x1000, {Adrp(8, 1), kNop, kLdrQ0Page, Bl(16),
+                                 kMovX9, kRet})));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), kLdrQ0X9}),
+              Ne(Encode(0x1000, {Adrp(8, 1), kNop, kLdrQ0Page})));
+  // A store of the address to itself is a use by the access.
+  EXPECT_THAT(Encode(0x1000, {Adrp(9, 1), AddImm(8, 9, 0x28),
+                              /* STR X8, [X8] */ 0xF9000108, kRet}),
+              Ne(Encode(0x1000, {Adrp(9, 1), kNop,
+                                 /* STR X8, [X9, #0x28] */ 0xF9001528,
+                                 kRet})));
 }
 
 TEST(PositionIndependentEncoderTest, PageRegisterIsTrackedAcrossInstructions) {
