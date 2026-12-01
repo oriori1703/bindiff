@@ -2010,8 +2010,9 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       if ((w & 0xFFFFFC00) == 0x5EF1B800) continue;
       // ADD Vd.2D, Vn.2D, Vm.2D writes only the SIMD destination.
       if ((w & 0xFFE0FC00) == 0x4EE08400) continue;
-      // UADDW2 Vd.2D, Vn.2D, Vm.4S writes Vd and preserves every X register.
-      if ((w & 0xFFE0FC00) == 0x6EA01000) continue;
+      // UADDW/UADDW2 into Vd.2D: Q selects the low/high half of Vm.
+      // Both forms write only Vd.
+      if ((w & 0xBFE0FC00) == 0x2EA01000) continue;
       // INS (general register) reads Wn/Xn and writes only the vector lane.
       // A set bit in imm5[3:0] selects a byte, halfword, word or doubleword.
       if ((w & 0xFFE0FC00) == 0x4E001C00 && (w & 0x000F0000) != 0) continue;
