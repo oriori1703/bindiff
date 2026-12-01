@@ -1968,6 +1968,15 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
         }
         continue;
       }
+      if ((w & 0x7F200000) == 0x0B000000) {  // ADD (shifted register)
+        const uint32_t shift = (w >> 22) & 3;
+        const uint32_t amount = (w >> 10) & 63;
+        // Both Xd and Wd replace the tracked base. Other destinations leave
+        // it intact, even when the base is one of the input registers.
+        if (rd == reg || shift == 3 || (!(w >> 31) && amount >= 32))
+          return std::nullopt;
+        continue;
+      }
       if ((w & 0xFFE0FFE0) == 0xAA0003E0) {  // MOV Xd, Xm
         if (rd == reg) reg = (w >> 16) & 31;
         continue;

@@ -540,18 +540,47 @@ TEST(FlowGraphFromProtoTest, LoadSitesRejectOtherLoadStoreEncodings) {
   EXPECT_TRUE(CompareLoadWords(0x3DC00900, 0x3DC00D01).empty());
 }
 
-TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
-  const auto trace = [](uint32_t instruction) {
-    const auto binary = [instruction](uint32_t load) {
-      return LoadedBinary(
-          {{0x1000, {kAdrpX8, kAddX8X8, instruction, load, kRet}}});
-    };
-    auto left = binary(0xFD400900);   // LDR D0, [X8, #16]
-    auto right = binary(0xFD400D00);  // LDR D0, [X8, #24]
-    FixedPoint pair(left.mutable_at(0x1000), right.mutable_at(0x1000));
-    PairBlocksInOrder(&pair);
-    return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000));
+std::vector<FlowGraph::LoadSite> TraceLoadPast(uint32_t reg,
+                                               uint32_t instruction) {
+  const uint32_t page = 0x90000000 | reg;               // ADRP Xn, .
+  const uint32_t base = 0x91048C00 | (reg << 5) | reg;  // ADD Xn, Xn, #0x123
+  const auto binary = [&](uint32_t load) {
+    return LoadedBinary(
+        {{0x1000, {page, base, instruction, load | (reg << 5), kRet}}});
   };
+  auto left = binary(0xFD400800);   // LDR D0, [Xn, #16]
+  auto right = binary(0xFD400C00);  // LDR D0, [Xn, #24]
+  FixedPoint pair(left.mutable_at(0x1000), right.mutable_at(0x1000));
+  PairBlocksInOrder(&pair);
+  return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000));
+}
+
+TEST(FlowGraphFromProtoTest, ShiftedRegisterAddOnlyWritesItsDestination) {
+  constexpr uint32_t preserves_x9[] = {
+      0x8B00002C,  // ADD X12, X1, X0
+      0x0B400D2C,  // ADD W12, W9, W0, LSR #3
+      0x8B89FC2C,  // ADD X12, X1, X9, ASR #63
+  };
+  for (uint32_t word : preserves_x9) {
+    SCOPED_TRACE(word);
+    const auto sites = TraceLoadPast(9, word);
+    ASSERT_EQ(sites.size(), 2);
+    EXPECT_EQ(sites[0].target, 0x1123 + 16);
+    EXPECT_EQ(sites[1].target, 0x1123 + 24);
+  }
+  constexpr uint32_t stops_trace[] = {
+      0x8B000029,  // ADD X9, X1, X0
+      0x0B000829,  // ADD W9, W1, W0, LSL #2
+      0x8BC0002C,  // reserved shift kind
+      0x0B00802C,  // invalid 32-bit shift by 32
+      0x8B20402C,  // extended register, not shifted
+  };
+  for (uint32_t word : stops_trace) {
+    EXPECT_TRUE(TraceLoadPast(9, word).empty()) << word;
+  }
+}
+
+TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
   constexpr uint32_t fp_writes[] = {
       0x1E210808,  // FMUL S8, S0, S1
       0x1E601C28,  // FCSEL D8, D1, D0, NE
@@ -562,7 +591,7 @@ TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
   };
   for (uint32_t word : fp_writes) {
     SCOPED_TRACE(word);
-    const auto sites = trace(word);
+    const auto sites = TraceLoadPast(8, word);
     ASSERT_EQ(sites.size(), 2);
     EXPECT_EQ(sites[0].target, 0x1123 + 16);
     EXPECT_EQ(sites[1].target, 0x1123 + 24);
@@ -575,7 +604,7 @@ TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
       0x9EAE0008,  // FMOV X8, V0.D[1]
   };
   for (uint32_t word : gpr_writes) {
-    EXPECT_TRUE(trace(word).empty()) << word;
+    EXPECT_TRUE(TraceLoadPast(8, word).empty()) << word;
   }
 }
 
