@@ -632,14 +632,16 @@ TEST(FlowGraphFromProtoTest, AndAndTstImmediateRespectTheLoadBase) {
   }
 }
 
-TEST(FlowGraphFromProtoTest, CompareImmediateOnlyWritesFlags) {
-  constexpr uint32_t comparisons[] = {
+TEST(FlowGraphFromProtoTest, SubsImmediateOnlyClobbersItsDestinationRegister) {
+  constexpr uint32_t preserves_x9[] = {
       0xF100811F,  // CMP X8, #0x20
       0xF140053F,  // CMP X9, #1, LSL #12
       0x713FFD3F,  // CMP W9, #4095
       0xF10003FF,  // CMP SP, #0
+      0xF10081AD,  // SUBS X13, X13, #0x20
+      0x7140052D,  // SUBS W13, W9, #1, LSL #12
   };
-  for (uint32_t word : comparisons) {
+  for (uint32_t word : preserves_x9) {
     SCOPED_TRACE(word);
     const auto sites = TraceLoadPast(9, word);
     ASSERT_EQ(sites.size(), 2);
