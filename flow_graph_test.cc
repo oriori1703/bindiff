@@ -702,7 +702,7 @@ TEST(FlowGraphFromProtoTest, WideMovesOnlyClobberTheirDestinationRegister) {
   }
 }
 
-TEST(FlowGraphFromProtoTest, SubsImmediateOnlyClobbersItsDestinationRegister) {
+TEST(FlowGraphFromProtoTest, SubImmediateOnlyClobbersItsDestinationRegister) {
   constexpr uint32_t preserves_x9[] = {
       0xF100811F,  // CMP X8, #0x20
       0xF140053F,  // CMP X9, #1, LSL #12
@@ -710,6 +710,8 @@ TEST(FlowGraphFromProtoTest, SubsImmediateOnlyClobbersItsDestinationRegister) {
       0xF10003FF,  // CMP SP, #0
       0xF10081AD,  // SUBS X13, X13, #0x20
       0x7140052D,  // SUBS W13, W9, #1, LSL #12
+      0x5100096B,  // SUB W11, W11, #2
+      0xD140052D,  // SUB X13, X9, #1, LSL #12
   };
   for (uint32_t word : preserves_x9) {
     SCOPED_TRACE(word);
@@ -720,6 +722,8 @@ TEST(FlowGraphFromProtoTest, SubsImmediateOnlyClobbersItsDestinationRegister) {
   }
   EXPECT_TRUE(TraceLoadPast(9, 0xF1008109).empty());  // SUBS X9, X8, #0x20
   EXPECT_TRUE(TraceLoadPast(9, 0x71008109).empty());  // SUBS W9, W8, #0x20
+  EXPECT_TRUE(TraceLoadPast(8, 0x51000908).empty());  // SUB W8, W8, #2
+  EXPECT_TRUE(TraceLoadPast(8, 0xD1000908).empty());  // SUB X8, X8, #2
 }
 
 TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {

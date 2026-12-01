@@ -1983,8 +1983,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
         defined = true;
         break;
       }
-      if ((w & 0x7F800000) == 0x71000000) {  // SUBS (immediate), including CMP
-        if (rd == reg) return std::nullopt;   // Wd also overwrites Xd.
+      if ((w & 0x5F800000) == 0x51000000) {  // SUB/SUBS (immediate), including CMP
+        if (rd == reg) return std::nullopt;  // Wd also overwrites Xd.
         continue;
       }
       if ((w & 0x3F800000) == 0x12800000 ||   // MOVN or MOVZ
