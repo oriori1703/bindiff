@@ -229,6 +229,17 @@ TEST(PositionIndependentEncoderTest, PageRegisterIsTrackedAcrossInstructions) {
                 {Adrp(19, 2), kRet, Ldr(0, 19, 0x20), Ldr(1, 19, 0x28)})));
 }
 
+TEST(PositionIndependentEncoderTest, LiteralPrefetchDoesNotWriteARegister) {
+  constexpr uint32_t kLiteralPrefetch = 0xD8000088;  // PRFM #8, PC+16
+  constexpr uint32_t kPagePrefetch = 0xF9800128;     // PRFM #8, [X9]
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), kLiteralPrefetch, Ldr(0, 8, 16)}),
+              Eq(Encode(0x1000, {Adrp(8, 2), Adrp(9, 3), kPagePrefetch,
+                                 Ldr(0, 8, 24)})));
+  constexpr uint32_t kLiteralLoad = 0x58000088;  // LDR X8, PC+16
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), kLiteralLoad, Ldr(0, 8, 16)}),
+              Ne(Encode(0x1000, {Adrp(8, 2), kLiteralLoad, Ldr(0, 8, 24)})));
+}
+
 TEST(PositionIndependentEncoderTest, OrdinaryOffsetsAreKept) {
   EXPECT_THAT(Encode(0x1000, {Ldr(0, 8, 0x10)}),
               Ne(Encode(0x1000, {Ldr(0, 8, 0x18)})));

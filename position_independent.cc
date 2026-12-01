@@ -271,7 +271,7 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
         {0xBD400000, 0xFD400000, 0x3DC00000, 0x3DC00000}};
     const bool vector = word & 0x04000000;
     masked = kUnsignedOffsetForm[vector][word >> 30] | kNoBase | rd;
-    if (!vector) {
+    if (!vector && word >> 30 != 3) {  // PRFM has a hint in place of Rt.
       page_registers_ &= ~(uint32_t{1} << rd);
     }
   } else if ((word & 0x7F800000) == 0x11000000) {  // ADD (immediate)
