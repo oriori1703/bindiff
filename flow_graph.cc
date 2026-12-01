@@ -2030,6 +2030,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       if ((w & 0xFFA0FC00) == 0x4EA08400) continue;
       // MLA Vd.4S, Vn.4S, Vm.4S accumulates into Vd and preserves all GPRs.
       if ((w & 0xFFE0FC00) == 0x4EA09400) continue;
+      // MUL Vd.4S, Vn.4S, Vm.4S writes only Vd.
+      if ((w & 0xFFE0FC00) == 0x4EA09C00) continue;
       // UMLAL Vd.4S, Vn.4H, Vm.4H accumulates the widened products into Vd.
       if ((w & 0xFFE0FC00) == 0x2E608000) continue;
       // UADDW/UADDW2 into Vd.2D: Q selects the low/high half of Vm.
@@ -2039,8 +2041,9 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       if ((w & 0xFFE0FC00) == 0x4E000000) continue;
       // USHR Vd.16B, Vn.16B, #1..8 writes only Vd.
       if ((w & 0xFFF8FC00) == 0x6F080400) continue;
-      // USHLL Vd.8H, Vn.8B, #0 widens the low eight bytes into Vd.
-      if ((w & 0xFFFFFC00) == 0x2F08A400) continue;
+      // USHLL #0 widens eight bytes or four halfwords into Vd.
+      if ((w & 0xFFFFFC00) == 0x2F08A400 ||
+          (w & 0xFFFFFC00) == 0x2F10A400) continue;
       // MOV Vd.16B, Vn.16B is vector ORR with both sources set to Vn.
       if ((w & 0xFFE0FC00) == 0x4EA01C00 &&
           ((w >> 5) & 31) == ((w >> 16) & 31)) {
@@ -2056,6 +2059,19 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       // LDP Qt, Qt2, [Xn|SP, #offset] writes only the two SIMD registers.
       // Overlapping destinations are constrained unpredictable.
       if ((w & 0xFFC00000) == 0xAD400000 && rd != ((w >> 10) & 31)) continue;
+      // LDP Wt, Wt2: both destinations overwrite their X registers. The
+      // post-index form also writes the base; reject unpredictable overlaps.
+      const uint32_t pair_opcode = w & 0xFFC00000;
+      if (pair_opcode == 0x29400000 || pair_opcode == 0x28C00000) {
+        const uint32_t rt2 = (w >> 10) & 31;
+        const uint32_t rn = (w >> 5) & 31;
+        if (rd == rt2 || rd == reg || rt2 == reg) return std::nullopt;
+        if (pair_opcode == 0x28C00000 &&
+            (rn == reg || (rn != 31 && (rn == rd || rn == rt2)))) {
+          return std::nullopt;
+        }
+        continue;
+      }
       // Neither the unsigned-offset nor the register-offset encoding writes
       // its base back. GPR loads can still replace the tracked register.
       if (((w & 0x3B000000) == 0x39000000 || (w & 0x3B200C00) == 0x38200800) &&

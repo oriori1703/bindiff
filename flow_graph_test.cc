@@ -750,6 +750,8 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
       0x4EB687E9,  // ADD V9.4S, V31.4S, V22.4S
       0x4EA29401,  // MLA V1.4S, V0.4S, V2.4S
       0x4EB697E9,  // MLA V9.4S, V31.4S, V22.4S
+      0x4EA29C29,  // MUL V9.4S, V1.4S, V2.4S
+      0x2F10A429,  // USHLL V9.4S, V1.4H, #0
       0x2E6480E1,  // UMLAL V1.4S, V7.4H, V4.4H
       0x2E7683E9,  // UMLAL V9.4S, V31.4H, V22.4H
       0x6EBD137B,  // UADDW2 V27.2D, V27.2D, V29.4S
@@ -784,6 +786,32 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
   EXPECT_TRUE(TraceLoadPast(9, 0xACC08520).empty());  // LDP Q0, Q1, [X9], #16
   EXPECT_TRUE(TraceLoadPast(9, 0xA9412580).empty());  // LDP X0, X9, [X12, #16]
   EXPECT_TRUE(TraceLoadPast(9, 0xAD402529).empty());  // overlapping Q9 destinations
+}
+
+TEST(FlowGraphFromProtoTest, WordLoadPairTracksBothDestinationsAndWriteback) {
+  constexpr uint32_t preserves_x8[] = {
+      0x297FB10A,  // LDP W10, W12, [X8, #-4]
+      0x28C1312A,  // LDP W10, W12, [X9], #8
+      0x28C133EA,  // LDP W10, W12, [SP], #8
+  };
+  for (uint32_t word : preserves_x8) {
+    SCOPED_TRACE(word);
+    const auto sites = TraceLoadPast(8, word);
+    ASSERT_EQ(sites.size(), 2);
+    EXPECT_EQ(sites[0].target, 0x1123 + 16);
+    EXPECT_EQ(sites[1].target, 0x1123 + 24);
+  }
+  constexpr uint32_t stops_trace[] = {
+      0x29413128,  // LDP W8, W12, [X9, #8]
+      0x2941212A,  // LDP W10, W8, [X9, #8]
+      0x28C1310A,  // LDP W10, W12, [X8], #8
+      0x2941312C,  // Overlapping W12 destinations
+      0x28C13129,  // Writeback overlaps first destination
+      0x28C1252A,  // Writeback overlaps second destination
+  };
+  for (uint32_t word : stops_trace) {
+    EXPECT_TRUE(TraceLoadPast(8, word).empty()) << word;
+  }
 }
 
 TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
