@@ -1987,7 +1987,7 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
         if (rd == reg) return std::nullopt;   // Wd also overwrites Xd.
         continue;
       }
-      if ((w & 0x7F800000) == 0x52800000) {  // MOVZ
+      if ((w & 0x3F800000) == 0x12800000) {  // MOVN or MOVZ
         // A W destination replaces Xd; shifts of 32 or 48 require an Xd.
         if (rd == reg || (!(w >> 31) && (w & (1u << 22)))) return std::nullopt;
         continue;
