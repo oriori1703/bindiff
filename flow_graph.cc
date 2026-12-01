@@ -1998,6 +1998,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
         if (rd == reg) reg = (w >> 16) & 31;
         continue;
       }
+      // MOVI Vd.8B/16B, #imm8 writes only Vd, even when d == reg.
+      if ((w & 0xBFF8FC00) == 0x0F00E400) continue;
       // Neither the unsigned-offset nor the register-offset encoding writes
       // its base back. GPR loads can still replace the tracked register.
       if (((w & 0x3B000000) == 0x39000000 || (w & 0x3B200C00) == 0x38200800) &&

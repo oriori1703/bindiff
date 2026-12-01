@@ -608,6 +608,23 @@ TEST(FlowGraphFromProtoTest, AndImmediateOnlyWritesItsDestination) {
   }
 }
 
+TEST(FlowGraphFromProtoTest, VectorByteImmediateDoesNotClobberTheLoadBase) {
+  constexpr uint32_t vector_writes[] = {
+      0x4F00E400,  // MOVI V0.16B, #0
+      0x0F07E5E9,  // MOVI V9.8B, #0xef
+      0x4F07E7E9,  // MOVI V9.16B, #0xff
+  };
+  for (uint32_t word : vector_writes) {
+    SCOPED_TRACE(word);
+    const auto sites = TraceLoadPast(9, word);
+    ASSERT_EQ(sites.size(), 2);
+    EXPECT_EQ(sites[0].target, 0x1123 + 16);
+    EXPECT_EQ(sites[1].target, 0x1123 + 24);
+  }
+  EXPECT_TRUE(TraceLoadPast(9, 0x4E083C09).empty());  // UMOV X9, V0.D[0]
+  EXPECT_TRUE(TraceLoadPast(9, 0x0E043C09).empty());  // UMOV W9, V0.S[0]
+}
+
 TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
   constexpr uint32_t fp_writes[] = {
       0x1E210808,  // FMUL S8, S0, S1
