@@ -664,7 +664,7 @@ TEST(FlowGraphFromProtoTest, AndAndTstImmediateRespectTheLoadBase) {
   }
 }
 
-TEST(FlowGraphFromProtoTest, MovzAndMovnOnlyClobberTheirDestinationRegister) {
+TEST(FlowGraphFromProtoTest, WideMovesOnlyClobberTheirDestinationRegister) {
   constexpr uint32_t preserves_x0[] = {
       0xD280000B,  // MOVZ X11, #0
       0xD2F579AB,  // MOVZ X11, #0xabcd, LSL #48
@@ -672,6 +672,8 @@ TEST(FlowGraphFromProtoTest, MovzAndMovnOnlyClobberTheirDestinationRegister) {
       0x12800014,  // MOVN W20, #0
       0x92F579B4,  // MOVN X20, #0xabcd, LSL #48
       0x12BFFFF4,  // MOVN W20, #0xffff, LSL #16
+      0x72A001C9,  // MOVK W9, #0xe, LSL #16
+      0xF2F579A9,  // MOVK X9, #0xabcd, LSL #48
   };
   for (uint32_t word : preserves_x0) {
     SCOPED_TRACE(word);
@@ -689,6 +691,11 @@ TEST(FlowGraphFromProtoTest, MovzAndMovnOnlyClobberTheirDestinationRegister) {
       0x12A00000,  // MOVN W0, #0, LSL #16
       0x12C00014,  // Reserved: 32-bit MOVN with shift 32
       0x12E00014,  // Reserved: 32-bit MOVN with shift 48
+      0xF2A001C0,  // MOVK X0, #0xe, LSL #16
+      0x72A001C0,  // MOVK W0, #0xe, LSL #16
+      0x72C00009,  // Reserved: 32-bit MOVK with shift 32
+      0x72E00009,  // Reserved: 32-bit MOVK with shift 48
+      0x32800009,  // Reserved move-wide opcode
   };
   for (uint32_t word : stops_trace) {
     EXPECT_TRUE(TraceLoadPast(0, word).empty()) << word;
