@@ -749,6 +749,8 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
       0x6F080409,  // USHR V9.16B, V0.16B, #8
       0x2F08A421,  // USHLL V1.8H, V1.8B, #0
       0x2F08A7E9,  // USHLL V9.8H, V31.8B, #0
+      0x4EA11C20,  // MOV V0.16B, V1.16B
+      0x4EBF1FE9,  // MOV V9.16B, V31.16B
       0xAD7FF59C,  // LDP Q28, Q29, [X12, #-16]
       0xAD5F8129,  // LDP Q9, Q0, [X9, #1008]
       0xAD6027E0,  // LDP Q0, Q9, [SP, #-1024]
