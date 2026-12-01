@@ -174,6 +174,23 @@ constexpr auto kUnconditional = BinExport2::FlowGraph::Edge::UNCONDITIONAL;
 constexpr auto kTrue = BinExport2::FlowGraph::Edge::CONDITION_TRUE;
 constexpr auto kFalse = BinExport2::FlowGraph::Edge::CONDITION_FALSE;
 
+TEST(FunctionSimilarityTest, MatchedMnemonicsCanHaveDifferentImmediates) {
+  LoadedFunction one({{{"MOVZ", {0xD2800020}}, {"RET", {kRet}}}}, {});
+  LoadedFunction two({{{"MOVZ", {0xD2800040}}, {"RET", {kRet}}}}, {});
+  Counts counts;
+  counts[Counts::kBasicBlockMatchesNonLibrary] =
+      counts[Counts::kBasicBlocksPrimaryNonLibrary] =
+          counts[Counts::kBasicBlocksSecondaryNonLibrary] = 1;
+  counts[Counts::kInstructionMatchesNonLibrary] =
+      counts[Counts::kInstructionsPrimaryNonLibrary] =
+          counts[Counts::kInstructionsSecondaryNonLibrary] = 2;
+  const Histogram histogram = {{"function: name hash matching", 1}};
+  ASSERT_EQ(one->GetPrime(), two->GetPrime());
+  ASSERT_NE(one->GetHash(), two->GetHash());
+  EXPECT_EQ(GetSimilarityScore(*one, *one, histogram, counts), 1.0);
+  EXPECT_LT(GetSimilarityScore(*one, *two, histogram, counts), 1.0);
+}
+
 // BinExport ends a basic block where another function branches to. The same
 // function then has more basic blocks in one build than in the other.
 TEST(FlowGraphFromProtoTest, JoinsBasicBlocksThatOnlyFollowEachOther) {

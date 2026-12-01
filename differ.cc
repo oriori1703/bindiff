@@ -758,23 +758,20 @@ double GetSimilarityScore(const FlowGraph& flow_graph1,
       counts[Counts::kFlowGraphEdgesSecondaryNonLibrary] +
       counts[Counts::kFlowGraphEdgesSecondaryLibrary];
 
-  if (basic_block_matches == basic_blocks_primary &&
-      basic_block_matches == basic_blocks_secondary &&
-      instruction_matches == instructions_primary &&
-      instruction_matches == instructions_secondary) {
-    return 1.0;
-  }
-
-  // The same instructions up to the addresses they refer to. If the basic
-  // blocks could not all be matched to each other, that says something about
-  // how the two flow graphs were cut into basic blocks, not about the code.
+  // Instruction matching compares mnemonics. Where normalized bytes are
+  // available, also check the operands before declaring the code identical.
   if (flow_graph1.HasPositionIndependentHash() &&
       flow_graph2.HasPositionIndependentHash() &&
-      flow_graph1.GetBasicBlockCount() > 0 &&
-      (flow_graph1.GetHash() == flow_graph2.GetHash() ||
-       // Or the same once outlined instructions are back in place.
-       flow_graph1.GetHashWithInlinedCallees() ==
-           flow_graph2.GetHashWithInlinedCallees())) {
+      basic_blocks_primary > 0 && basic_blocks_secondary > 0) {
+    if (flow_graph1.GetHash() == flow_graph2.GetHash() ||
+        flow_graph1.GetHashWithInlinedCallees() ==
+            flow_graph2.GetHashWithInlinedCallees()) {
+      return 1.0;
+    }
+  } else if (basic_block_matches == basic_blocks_primary &&
+             basic_block_matches == basic_blocks_secondary &&
+             instruction_matches == instructions_primary &&
+             instruction_matches == instructions_secondary) {
     return 1.0;
   }
 
