@@ -495,6 +495,51 @@ TEST(FlowGraphFromProtoTest, LoadSitesRequireAnIndependentlyReachableBase) {
       left.at(0x1000).GetDifferingLoadSites(unknown.at(0x1000)).empty());
 }
 
+std::vector<FlowGraph::LoadSite> CompareLoadWords(uint32_t one, uint32_t two) {
+  LoadedBinary left({{0x1000, {kAdrpX8, kAddX8X8, one, kRet}}});
+  LoadedBinary right({{0x1000, {kAdrpX8, kAddX8X8, two, kRet}}});
+  FixedPoint pair(left.mutable_at(0x1000), right.mutable_at(0x1000));
+  PairBlocksInOrder(&pair);
+  return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000));
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesScaleSimdUnsignedOffsetsByAccessWidth) {
+  struct Load {
+    uint32_t word;  // imm12 = 2
+    unsigned width;
+  };
+  constexpr Load loads[] = {
+      {0xBD400900, 4}, {0xFD400900, 8}, {0x3DC00900, 16}};
+  for (const Load load : loads) {
+    SCOPED_TRACE(load.word);
+    const uint32_t other = load.word | (0x800u << 10);
+    const auto sites = CompareLoadWords(load.word, other);
+    ASSERT_EQ(sites.size(), 2);
+    EXPECT_EQ(sites[0].word, load.word);
+    EXPECT_EQ(sites[1].word, other);
+    EXPECT_EQ(sites[0].target, 0x1123 + 2 * load.width);
+    EXPECT_EQ(sites[1].target, 0x1123 + 0x802 * load.width);
+  }
+}
+
+TEST(FlowGraphFromProtoTest, LoadSitesRejectOtherLoadStoreEncodings) {
+  // Vary only a bit inside the candidate imm12 field on a known base.
+  constexpr uint32_t unsupported[] = {
+      0x3D400900, 0x7D400900,              // LDR B/H
+      0xBD000900, 0xFD000900, 0x3D800900,  // STR S/D/Q
+      0x3CC01100,                          // LDUR Q
+      0x3CC01D00, 0x3CC01500,              // pre/post-index LDR Q
+      0x3CE16900,                          // register-offset LDR Q
+      0xAD410500, 0xF9800900,              // LDP Q, PRFM
+  };
+  for (uint32_t word : unsupported) {
+    EXPECT_TRUE(CompareLoadWords(word, word ^ (1u << 12)).empty()) << word;
+  }
+  // Two accepted encodings must still agree on width and destination.
+  EXPECT_TRUE(CompareLoadWords(0xBD400900, 0xFD400D00).empty());
+  EXPECT_TRUE(CompareLoadWords(0x3DC00900, 0x3DC00D01).empty());
+}
+
 TEST(FlowGraphFromProtoTest, LoadSitesRequireMappedTypedEdgesAndEntry) {
   const auto graph = [](uint32_t load, int target, int entry, bool swap_types) {
     return LoadedFunction(

@@ -1863,6 +1863,27 @@ std::string FlowGraph::GetInlinedBytes(ExpansionTrace* trace) const {
   return bytes;
 }
 
+namespace {
+
+// Byte scale of imm12 for unsigned-offset loads accepted as site evidence.
+unsigned LoadSiteScale(uint32_t word) {
+  switch (word & 0xFFC00000) {
+    case 0xB9400000:  // LDR Wt
+    case 0xB9800000:  // LDRSW Xt
+    case 0xBD400000:  // LDR St
+      return 4;
+    case 0xF9400000:  // LDR Xt
+    case 0xFD400000:  // LDR Dt
+      return 8;
+    case 0x3DC00000:  // LDR Qt
+      return 16;
+    default:
+      return 0;
+  }
+}
+
+}  // namespace
+
 std::optional<Address> FlowGraph::LoadTarget(size_t offset,
                                              uint32_t load) const {
   // Recover the raw byte ranges of the vertices after fall-through merging.
@@ -1895,8 +1916,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
     uint32_t reg;
     Address add;
   };
-  std::vector<Path> pending = {{block, index, (load >> 5) & 31,
-                                Address((load >> 10) & 4095) << (load >> 30)}};
+  const Address displacement = ((load >> 10) & 4095) * LoadSiteScale(load);
+  std::vector<Path> pending = {{block, index, (load >> 5) & 31, displacement}};
   std::optional<Address> result;
   int budget = 2048;
   while (!pending.empty()) {
@@ -2134,11 +2155,10 @@ std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
   for (size_t i = 0; i < left.size(); i += 4) {
     const uint32_t a = WordAt(left, i), b = WordAt(right, i);
     if (a == b) continue;
-    // LDR Wt/Xt or LDRSW Xt, [Xn, #offset]. Excluding SP also excludes
+    // Require the same unsigned-offset load. Excluding SP also excludes
     // words manufactured by stack rebasing and by page/literal folding.
-    const uint32_t op = a & 0xFFC00000;
-    if ((op != 0xB9400000 && op != 0xF9400000 && op != 0xB9800000) ||
-        ((a >> 5) & 31) == 31 || ((a ^ b) & ~0x003FFC00))
+    if (LoadSiteScale(a) == 0 || ((a >> 5) & 31) == 31 ||
+        ((a ^ b) & ~0x003FFC00))
       return {};
     differences.emplace(a, b);
   }
