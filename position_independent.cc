@@ -45,6 +45,11 @@ bool IsAArch64(absl::string_view architecture_name) {
          absl::StartsWith(name, "arm64");
 }
 
+std::string EncodedWord(uint32_t word) {
+  return {static_cast<char>(word), static_cast<char>(word >> 8),
+          static_cast<char>(word >> 16), static_cast<char>(word >> 24)};
+}
+
 int64_t SignExtend(uint32_t value, int bits) {
   const uint32_t sign = uint32_t{1} << (bits - 1);
   return static_cast<int64_t>(value ^ sign) - static_cast<int64_t>(sign);
@@ -92,9 +97,12 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
   const uint32_t rd = word & 0x1F;
   const uint32_t rn = (word >> 5) & 0x1F;
   const bool rn_is_page = page_registers_ & (uint32_t{1} << rn);
+  const uint32_t address_register = address_register_;
+  address_register_ = kNoRegister;
 
   if (word == kNop) {
     result.kind = Kind::kElided;
+    address_register_ = address_register;
   } else if ((word & 0x7C000000) == 0x14000000) {  // B, BL
     masked &= 0xFC000000;
     const Address target = address + 4 * SignExtend(word & 0x03FFFFFF, 26);
@@ -151,6 +159,7 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     page_registers_ &= ~(uint32_t{1} << rd);
     masked = kAddressOf | rd;
     result.kind = Kind::kAddress;
+    address_register_ = rd;
   } else if ((word & 0x3B000000) == 0x18000000) {  // LDR (literal)
     // The same load through a page register, see below.
     static constexpr uint32_t kUnsignedOffsetForm[2][4] = {
@@ -166,10 +175,20 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
     if (rn_is_page) {
       masked = kAddressOf | rd;
       result.kind = Kind::kAddress;
+      address_register_ = rd;
     }
     page_registers_ &= ~(uint32_t{1} << rd);
   } else if ((word & 0x3B000000) == 0x39000000) {  // Load/store, unsigned imm
     if (rn_is_page) {
+      masked = (masked & ~(kImm12 | kBaseRegister)) | kNoBase;
+    } else if (rn == address_register && (word & kImm12) == 0 &&
+               out->size() >= 4 &&
+               absl::string_view(*out).substr(out->size() - 4) ==
+                   EncodedWord(kAddressOf | rn)) {
+      // An address formed just before, for this access: where the offset
+      // allows, the linker leaves the ADD out and has the load or store add
+      // it to the page.
+      out->resize(out->size() - 4);
       masked = (masked & ~(kImm12 | kBaseRegister)) | kNoBase;
     }
     // Everything but a store writes the register, the sign extending loads

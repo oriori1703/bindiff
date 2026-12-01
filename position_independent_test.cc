@@ -152,6 +152,31 @@ TEST(PositionIndependentEncoderTest, LinkerEncodingsOfAnAddressAreEqual) {
               Eq(Encode(0x1000, {kNop, kLdrLiteralX0, kRet})));
 }
 
+// The linker leaves the ADD out where the load or store can add the offset
+// to the page itself, which depends on the offset.
+TEST(PositionIndependentEncoderTest, AddressForOneAccessIsTheAccess) {
+  const std::string folded =
+      Encode(0x1000, {Adrp(8, 1), kNop, Ldr(0, 8, 0x1d0)});
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x2f8), Ldr(0, 8, 0)}),
+              Eq(folded));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), Ldr(0, 9, 0)}),
+              Eq(folded));
+  // ADR; NOP is the same address, and a load of a literal the same access.
+  EXPECT_THAT(Encode(0x1000, {/* ADR X8 */ 0x10000008, kNop, Ldr(0, 8, 0)}),
+              Eq(folded));
+  EXPECT_THAT(Encode(0x1000, {kNop, /* LDR X0, literal */ 0x58000800}),
+              Eq(folded));
+  // Not an access to something behind the address, or through another
+  // register, or after something else.
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x2f8), Ldr(0, 8, 8)}),
+              Ne(folded));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(9, 8, 0x2f8), Ldr(0, 8, 0)}),
+              Ne(folded));
+  EXPECT_THAT(Encode(0x1000, {Adrp(8, 1), AddImm(8, 8, 0x2f8), kRet,
+                              Ldr(0, 8, 0)}),
+              Ne(Encode(0x1000, {Adrp(8, 1), kNop, kRet, Ldr(0, 8, 0x1d0)})));
+}
+
 TEST(PositionIndependentEncoderTest, PageRegisterIsTrackedAcrossInstructions) {
   // Two fields of the same page, with an unrelated instruction in between.
   EXPECT_THAT(

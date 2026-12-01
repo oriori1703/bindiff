@@ -114,6 +114,7 @@ class PositionIndependentEncoder {
     stack_known_ = true;
     stored_above_stack_ = false;
     frame_known_ = false;
+    address_register_ = kNoRegister;
   }
 
   // Ends the registers that do not survive a call of a function that keeps
@@ -162,6 +163,10 @@ class PositionIndependentEncoder {
                                     16, 17, 18, 19, 20, 21, 22, 23,
                                     24, 25, 26, 27, 28, 29, 30, 31};
   const PageRegisterEffects* call_effects_ = nullptr;
+  // The register that the instruction before, NOPs aside, left an address in
+  // that an ADRP and an ADD or an ADR formed, see AppendWord().
+  static constexpr uint32_t kNoRegister = 32;
+  uint32_t address_register_ = kNoRegister;
   // A register stored relative to the stack pointer: where, as an offset
   // from the stack pointer at the last set_page_registers(), and whether it
   // held a page then, see page_registers_ and page_register_sources_.
