@@ -2044,6 +2044,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       }
       // DUP Vd.4S, Wn reads Wn and writes only Vd.
       if ((w & 0xFFFFFC00) == 0x4E040C00) continue;
+      // DUP Vd.4S, Vn.S[index] writes only Vd; bits 20:19 select the lane.
+      if ((w & 0xFFE7FC00) == 0x4E040400) continue;
       // INS (general register) reads Wn/Xn and writes only the vector lane.
       // A set bit in imm5[3:0] selects a byte, halfword, word or doubleword.
       if ((w & 0xFFE0FC00) == 0x4E001C00 && (w & 0x000F0000) != 0) continue;

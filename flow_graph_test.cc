@@ -734,6 +734,8 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
       0x4E1F1D29,  // MOV V9.B[15], W9
       0x4E040D22,  // DUP V2.4S, W9
       0x4E040D29,  // DUP V9.4S, W9
+      0x4E040421,  // DUP V1.4S, V1.S[0]
+      0x4E1C07E9,  // DUP V9.4S, V31.S[3]
       0x5EF1B800,  // ADDP D0, V0.2D
       0x5EF1BBE9,  // ADDP D9, V31.2D
       0x4EE18400,  // ADD V0.2D, V0.2D, V1.2D
