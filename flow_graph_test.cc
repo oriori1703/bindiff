@@ -555,7 +555,7 @@ std::vector<FlowGraph::LoadSite> TraceLoadPast(uint32_t reg,
   return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000));
 }
 
-TEST(FlowGraphFromProtoTest, ShiftedRegisterAddAndSubOnlyWriteTheDestination) {
+TEST(FlowGraphFromProtoTest, ShiftedRegisterAddSubAndCmpRespectTheLoadBase) {
   constexpr uint32_t preserves_x9[] = {
       0x8B00002C,  // ADD X12, X1, X0
       0x0B400D2C,  // ADD W12, W9, W0, LSR #3
@@ -563,6 +563,9 @@ TEST(FlowGraphFromProtoTest, ShiftedRegisterAddAndSubOnlyWriteTheDestination) {
       0xCB0D016C,  // SUB X12, X11, X13
       0x4B4D7D2C,  // SUB W12, W9, W13, LSR #31
       0xCB89FD6C,  // SUB X12, X11, X9, ASR #63
+      0xEB0B011F,  // CMP X8, X11
+      0x6B4B7D3F,  // CMP W9, W11, LSR #31
+      0xEB89FD1F,  // CMP X8, X9, ASR #63
   };
   for (uint32_t word : preserves_x9) {
     SCOPED_TRACE(word);
@@ -583,6 +586,11 @@ TEST(FlowGraphFromProtoTest, ShiftedRegisterAddAndSubOnlyWriteTheDestination) {
       0x4B0D816C,  // SUB with invalid 32-bit shift by 32
       0xCB2D416C,  // SUB with extended register, not shifted
       0xEB0D016C,  // SUBS, not SUB
+      0xEB0B0109,  // SUBS X9, X8, X11
+      0x6B0B0109,  // SUBS W9, W8, W11
+      0xEBCB011F,  // CMP with reserved shift kind
+      0x6B0B811F,  // CMP with invalid 32-bit shift by 32
+      0xEB2B411F,  // CMP X8, W11, UXTW (extended register)
   };
   for (uint32_t word : stops_trace) {
     EXPECT_TRUE(TraceLoadPast(9, word).empty()) << word;
