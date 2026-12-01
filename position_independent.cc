@@ -107,6 +107,42 @@ RegisterUse UseOfRegister(uint32_t word, uint32_t reg) {
   return RegisterUse::kUsed;
 }
 
+// Whether an instruction may write a general purpose register other than
+// the link register. Only what is known not to counts as not writing it.
+bool MayWriteRegister(uint32_t word, uint32_t reg) {
+  const bool rt = (word & 0x1F) == reg;
+  const bool rn = ((word >> 5) & 0x1F) == reg;
+  const bool rt2 = ((word >> 10) & 0x1F) == reg;
+  const bool rs = ((word >> 16) & 0x1F) == reg;
+  if ((word & 0x7C000000) == 0x14000000 ||  // B, BL
+      (word & 0xFF000010) == 0x54000000 ||  // B.cond
+      (word & 0x7C000000) == 0x34000000 ||  // CBZ, CBNZ, TBZ, TBNZ
+      (word & 0xFE000000) == 0xD6000000 ||  // BR, BLR, RET
+      (word & 0xFFFFF01F) == 0xD503201F) {  // NOP and the other hints
+    return false;
+  }
+  if ((word & 0x0A000000) != 0x08000000) {
+    return rt;  // What is no load or store names what it writes there
+  }
+  const bool vector = word & 0x04000000;
+  if ((word & 0x3A000000) == 0x28000000) {  // Load/store pair
+    const bool load = word & 0x00400000;
+    const bool writes_base = word & 0x00800000;
+    return (rn && writes_base) || (!vector && load && (rt || rt2));
+  }
+  const bool unsigned_offset = (word & 0x3B000000) == 0x39000000;
+  const bool register_offset = (word & 0x3B200C00) == 0x38200800;
+  const bool other_offset = (word & 0x3B200000) == 0x38000000;
+  if (unsigned_offset || register_offset || other_offset) {
+    const bool load = (word & 0x00C00000) != 0;  // Or a prefetch
+    const bool writes_base = other_offset && (word & 0x00000400);
+    return (rn && writes_base) || (!vector && load && rt);
+  }
+  // Exclusive and atomic ones, of several vectors, with a tag or a pointer
+  // signature, a literal, a copy of memory.
+  return rt || rn || rt2 || rs;
+}
+
 int64_t SignExtend(uint32_t value, int bits) {
   const uint32_t sign = uint32_t{1} << (bits - 1);
   return static_cast<int64_t>(value ^ sign) - static_cast<int64_t>(sign);
@@ -194,11 +230,13 @@ PositionIndependentEncoder::Encoded PositionIndependentEncoder::AppendWord(
           page_registers_ =
               (page_registers_ & effect->second.keeps) | effect->second.loads;
         }
-        if (!(effect->second.keeps >> 29 & 1)) {
+        if (!(effect->second.keeps >> 29 & 1) ||
+            (effect->second.copies && effect->second.sources[29] != 29)) {
           frame_known_ = false;  // May have written the frame pointer
         }
         if (!effect->second.leaves_stack_alone) {
-          ForgetStack();
+          ForgetStored();
+          ForgetStack(/*below=*/true);
         }
       } else {
         page_registers_ &= ~kCallerSavedRegisters;
@@ -345,7 +383,7 @@ void PositionIndependentEncoder::EndCallerSavedRegisters() {
   page_registers_ &= ~kCallerSavedRegisters;
 }
 
-void PositionIndependentEncoder::ForgetStack() {
+void PositionIndependentEncoder::ForgetStack(bool below) {
   stack_known_ = false;
   if (!frame_known_) {
     stack_slots_.clear();
@@ -354,8 +392,20 @@ void PositionIndependentEncoder::ForgetStack() {
   // The stack pointer may come back from the frame pointer, and what was
   // stored is then where it was. Until it does, the stack pointer counts as
   // far below all of that, so that nothing read through it is taken for it.
+  // Where it may in fact be anywhere, a store through it ends what was
+  // stored, see TrackStack().
   constexpr int64_t kFarBelow = int64_t{1} << 40;
   stack_pointer_ -= kFarBelow;
+  if (!below) {
+    stack_anywhere_ = true;
+  }
+}
+
+void PositionIndependentEncoder::ForgetStored() {
+  stack_slots_.clear();
+  stored_above_stack_ = true;
+  frame_stack_known_ = false;
+  stack_anywhere_ = false;
 }
 
 void PositionIndependentEncoder::TrackStack(uint32_t word) {
@@ -370,34 +420,13 @@ void PositionIndependentEncoder::TrackStack(uint32_t word) {
   };
 
   // The frame pointer is only known from where it is set to where it may be
-  // written again. A load or store is one that may write it if it is not a
-  // store of a general purpose register. A branch writes no register.
+  // written again.
   constexpr uint32_t kFramePointer = 29;
   const bool sets_frame_pointer =
       (word & 0xFF8003FF) == 0x910003FD;  // ADD X29, SP, #n
-  if (frame_known_ && !sets_frame_pointer) {
-    const bool load_or_store = (word & 0x0A000000) == 0x08000000;
-    const bool branch = (word & 0x1C000000) == 0x14000000;
-    bool may_write = !load_or_store && !branch && rt == kFramePointer;
-    if (load_or_store && !(word & 0x04000000)) {
-      const bool pair = (word & 0x3A000000) == 0x28000000;
-      const bool single = (word & 0x3A000000) == 0x38000000;
-      const bool store = pair     ? !(word & 0x00400000)
-                         : single ? (word & 0x00C00000) == 0
-                                  : false;
-      const bool writes_base =
-          rn == kFramePointer &&
-          (pair ? (word & 0x00800000) != 0
-                : single && !(word & 0x01000000) && (word & 0x00000400));
-      may_write = writes_base ||
-                  (!store && (rt == kFramePointer ||
-                              (pair && ((word >> 10) & 0x1F) ==
-                                           kFramePointer))) ||
-                  (!pair && !single && rt == kFramePointer);
-    }
-    if (may_write) {
-      frame_known_ = false;
-    }
+  if (frame_known_ && !sets_frame_pointer &&
+      MayWriteRegister(word, kFramePointer)) {
+    frame_known_ = false;
   }
 
   // Instructions that write the stack pointer.
@@ -421,11 +450,12 @@ void PositionIndependentEncoder::TrackStack(uint32_t word) {
       stack_pointer_ = frame_pointer_ +
                        ((word & 0x40000000) ? -amount : amount);
       stack_known_ = frame_stack_known_;
+      stack_anywhere_ = false;
       moved_up();
       return;
     }
     if (rn != kStackPointer || !(word & 0x80000000)) {
-      ForgetStack();
+      ForgetStack(/*below=*/false);
       return;
     }
     if (word & 0x40000000) {
@@ -438,13 +468,17 @@ void PositionIndependentEncoder::TrackStack(uint32_t word) {
   }
   if ((word & 0x1F200000) == 0x0B200000) {  // ADD, SUB (extended register)
     if (rt == kStackPointer && !(word & 0x20000000)) {
-      ForgetStack();
+      // SUB SP, SP, Xm makes room for a local of that size.
+      ForgetStack(/*below=*/rn == kStackPointer &&
+                  (word & 0xC0000000) == 0xC0000000);
     }
     return;
   }
   if ((word & 0x1F800000) == 0x12000000) {  // AND, ORR, EOR (immediate)
     if (rt == kStackPointer && (word & 0x60000000) != 0x60000000) {
-      ForgetStack();
+      // AND SP, SP, #mask aligns it downwards.
+      ForgetStack(/*below=*/rn == kStackPointer &&
+                  (word & 0xE0000000) == 0x80000000);
     }
     return;
   }
@@ -465,7 +499,9 @@ void PositionIndependentEncoder::TrackStack(uint32_t word) {
   bool whole_register = false;  // An X register and all of it
   if ((word & 0x3A000000) == 0x28000000) {  // Pairs
     if (vector ? size == 3 : (size & 1) != 0) {
-      ForgetStack();  // LDPSW, or one that stores more than the registers
+      // LDPSW, or one that stores more than the registers.
+      ForgetStored();
+      ForgetStack(/*below=*/true);
       return;
     }
     bytes_each = vector ? int64_t{4} << size : (size & 2 ? 8 : 4);
@@ -510,11 +546,15 @@ void PositionIndependentEncoder::TrackStack(uint32_t word) {
     whole_register = !vector && size == 3 && opc < 2;
   } else {
     // With a register for an offset, exclusive, of several vectors.
-    ForgetStack();
+    ForgetStored();
+    ForgetStack(/*below=*/true);
     return;
   }
 
   const uint32_t registers[2] = {rt, (word >> 10) & 0x1F};
+  if (store && stack_anywhere_) {
+    ForgetStored();  // It may be what was stored before that is written
+  }
   if (store) {
     if (address + count * bytes_each > 0) {
       stored_above_stack_ = true;

@@ -114,6 +114,7 @@ class PositionIndependentEncoder {
     stack_known_ = true;
     stored_above_stack_ = false;
     frame_known_ = false;
+    stack_anywhere_ = false;
     address_register_ = kNoRegister;
     unused_address_register_ = kNoRegister;
   }
@@ -155,7 +156,11 @@ class PositionIndependentEncoder {
   // Code is taken to store to such a place only through the stack pointer.
   void TrackStack(uint32_t word);
   void LeaveOutUnusedAddress(std::string* out);
-  void ForgetStack();
+  // The stack pointer was written with a value that is not known: `below`
+  // if that is lower than it was. ForgetStored() is for a store to a place
+  // in the stack that is not known.
+  void ForgetStack(bool below);
+  void ForgetStored();
 
   bool aarch64_;
   // Bit n is set while Xn holds the page address an ADRP computed.
@@ -203,6 +208,9 @@ class PositionIndependentEncoder {
   int64_t frame_pointer_ = 0;
   bool frame_known_ = false;
   bool frame_stack_known_ = false;
+  // Set while the stack pointer is not known and may point into what was
+  // stored, rather than below it: after MOV SP, Xn for example.
+  bool stack_anywhere_ = false;
 };
 
 // X0 to X18 and the link register, which do not survive a call by the calling

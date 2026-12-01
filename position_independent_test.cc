@@ -367,6 +367,27 @@ TEST(PositionIndependentEncoderTest, SavedAndRestoredRegisterKeepsItsPage) {
   // Nor from another place in the frame.
   EXPECT_FALSE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kSubSpSpX9,
                      kMovX20X0, kMovSpX29, kLdpX20X19Sp16}));
+  // Whatever else may write the frame pointer ends it: a system register
+  // read into it, a vector load that moves it on.
+  for (const uint32_t writes_x29 :
+       {/* MRS X29, TPIDR_EL0 */ 0xD53BD05Du,
+        /* LDR Q0, [X29], #16 */ 0x3CC107A0u,
+        /* LDXP X0, X29, [X1] */ 0xC87F7420u,
+        /* STXR W29, X0, [X1] */ 0xC81D7C20u}) {
+    EXPECT_FALSE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kSubSpSpX9,
+                       kMovX20X0, writes_x29, kSubSpX29_16, kLdpX20X19Sp16}))
+        << std::hex << writes_x29;
+  }
+  // A stack pointer taken from a register may be anywhere. Nothing stored
+  // through it then, what was saved is still there; a store may have hit it.
+  constexpr uint32_t kMovX21Sp = 0x910003F5;  // MOV X21, SP
+  constexpr uint32_t kMovSpX21 = 0x910002BF;  // MOV SP, X21
+  EXPECT_TRUE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kMovX21Sp,
+                    kSubSpSpX9, kMovX20X0, kMovSpX21, kSubSpX29_16,
+                    kLdpX20X19Sp16, kAddSp32}));
+  EXPECT_FALSE(same({kSubSp32, kStpX20X19Sp16, kAddX29Sp16, kMovX21Sp,
+                     kSubSpSpX9, kMovX20X0, kMovSpX21, kStrX0Sp16,
+                     kSubSpX29_16, kLdpX20X19Sp16, kAddSp32}));
   // A function called in between saves the frame pointer, has a frame of
   // its own and restores it.
   constexpr uint32_t kPushFrame = 0xA9BF7BFD;  // STP X29, X30, [SP, #-16]!
