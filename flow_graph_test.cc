@@ -752,6 +752,28 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
       0x4EB697E9,  // MLA V9.4S, V31.4S, V22.4S
       0x4EA29C29,  // MUL V9.4S, V1.4S, V2.4S
       0x2F10A429,  // USHLL V9.4S, V1.4H, #0
+      0x4EA46F9C,  // SMIN V28.4S, V28.4S, V4.4S
+      0x4EA06FE9,  // SMIN V9.4S, V31.4S, V0.4S
+      0x4EA36449,  // SMAX V9.4S, V2.4S, V3.4S
+      0x6EA38449,  // SUB V9.4S, V2.4S, V3.4S
+      0x6EA0B849,  // NEG V9.4S, V2.4S
+      0x4EA0A849,  // CMLT V9.4S, V2.4S, #0
+      0x6EA31C49,  // BIT V9.16B, V2.16B, V3.16B
+      0x6E631C49,  // BSL V9.16B, V2.16B, V3.16B
+      0x6F3A0449,  // USHR V9.4S, V2.4S, #6
+      0x0F1E8C49,  // RSHRN V9.4H, V2.4S, #2
+      0x4F1E8C49,  // RSHRN2 V9.8H, V2.4S, #2
+      0x0F10A449,  // SSHLL V9.4S, V2.4H, #0
+      0x4F10A449,  // SSHLL2 V9.4S, V2.8H, #0
+      0x3CDFD2B2,  // LDUR Q18, [X21, #-3]
+      0x3CD00129,  // LDUR Q9, [X9, #-256]
+      0x2D140FE0,  // STP S0, S3, [SP, #160]
+      0x2D3F8D29,  // STP S9, S3, [X9, #-4]
+      0xBC500129,  // LDUR S9, [X9, #-256]
+      0xFC4FF3E9,  // LDUR D9, [SP, #255]
+      0xBC404EE9,  // LDR S9, [X23, #4]!
+      0xAD3E2929,  // STP Q9, Q10, [X9, #-64]
+      0xAC812AC9,  // STP Q9, Q10, [X22], #32
       0x2E6480E1,  // UMLAL V1.4S, V7.4H, V4.4H
       0x2E7683E9,  // UMLAL V9.4S, V31.4H, V22.4H
       0x6EBD137B,  // UADDW2 V27.2D, V27.2D, V29.4S
@@ -786,6 +808,38 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
   EXPECT_TRUE(TraceLoadPast(9, 0xACC08520).empty());  // LDP Q0, Q1, [X9], #16
   EXPECT_TRUE(TraceLoadPast(9, 0xA9412580).empty());  // LDP X0, X9, [X12, #16]
   EXPECT_TRUE(TraceLoadPast(9, 0xAD402529).empty());  // overlapping Q9 destinations
+  EXPECT_TRUE(TraceLoadPast(9, 0xF85FD049).empty());  // LDUR X9, [X2, #-3]
+  EXPECT_TRUE(TraceLoadPast(9, 0x3CC10529).empty());  // LDR Q9, [X9], #16
+  EXPECT_TRUE(TraceLoadPast(9, 0x3CC10D29).empty());  // LDR Q9, [X9, #16]!
+  EXPECT_TRUE(TraceLoadPast(9, 0x2D810D20).empty());  // STP S0, S3, [X9, #8]!
+  EXPECT_TRUE(TraceLoadPast(9, 0x2C810D20).empty());  // STP S0, S3, [X9], #8
+  EXPECT_TRUE(TraceLoadPast(9, 0xBC404D29).empty());  // LDR S9, [X9, #4]!
+  EXPECT_TRUE(TraceLoadPast(9, 0xAC812929).empty());  // STP Q9, Q10, [X9], #32
+  EXPECT_TRUE(TraceLoadPast(9, 0x0F008D29).empty());  // immh == 0: not a narrowing shift
+}
+
+TEST(FlowGraphFromProtoTest, IntegerResultsInvalidateOnlyTheirDestination) {
+  constexpr uint32_t writes_x8[] = {
+      0x11000528,  // ADD W8, W9, #1
+      0xB1001128,  // ADDS X8, X9, #4
+      0x0AAB7D28,  // BIC W8, W9, W11, ASR #31
+      0x1A8B1128,  // CSEL W8, W9, W11, NE
+      0xD37FF928,  // LSL X8, X9, #1
+      0x53027D28,  // LSR W8, W9, #2
+      0x1B0B3128,  // MADD W8, W9, W11, W12
+      0x1B0B7D28,  // MUL W8, W9, W11
+      0x93407D08,  // SXTW X8, W8
+  };
+  for (uint32_t word : writes_x8) {
+    SCOPED_TRACE(word);
+    EXPECT_TRUE(TraceLoadPast(8, word).empty());
+    const auto sites = TraceLoadPast(9, word);
+    ASSERT_EQ(sites.size(), 2);
+    EXPECT_EQ(sites[0].target, 0x1123 + 16);
+    EXPECT_EQ(sites[1].target, 0x1123 + 24);
+  }
+  EXPECT_TRUE(TraceLoadPast(9, 0x53207EE8).empty());  // Invalid 32-bit UBFM shift
+  EXPECT_TRUE(TraceLoadPast(9, 0x1A981AF5).empty());  // Reserved CSEL opcode
 }
 
 TEST(FlowGraphFromProtoTest, WordLoadPairTracksBothDestinationsAndWriteback) {

@@ -1895,6 +1895,57 @@ bool HasValidLogicalImmediate(uint32_t word) {
          (imms & (width - 1)) != width - 1;
 }
 
+// For these instructions Rd is the only possible GPR result. Writing Wd
+// replaces Xd. The trace does not depend on SP or NZCV.
+bool IntegerResultInRd(uint32_t w) {
+  if ((w & 0xFF800000) == 0x11000000 ||  // ADD Wd|WSP, Wn|WSP, #imm
+      (w & 0xFF800000) == 0xB1000000 ||  // ADDS Xd, Xn|SP, #imm
+      (w & 0x5F800000) == 0x51000000 ||  // SUB/SUBS (immediate), including CMP
+      (w & 0xFFE08000) == 0x0AA00000 ||  // BIC Wd, Wn, Wm, ASR #0..31
+      (w & 0xFFE00C00) == 0x1A800000 ||  // CSEL Wd, Wn, Wm, cond
+      (w & 0xFFE08000) == 0x1B000000 ||  // MADD W (including MUL)
+      (w & 0xFFFFFC00) == 0x93407C00 ||  // SXTW Xd, Wn
+      (w & 0xFFE0FC00) == 0x53007C00) {  // LSR Wd, Wn, #0..31
+    return true;
+  }
+  // LSL Xd, Xn, #1..63: UBFM X with immr == imms + 1.
+  return (w & 0xFFC00000) == 0xD3400000 &&
+         ((w >> 16) & 63) == ((w >> 10) & 63) + 1;
+}
+
+// These vector data operations write only Vd, even when d is the number
+// of the tracked GPR. Fix the opcode and lane arrangement in each case.
+bool VectorDataOpPreservesGpr(uint32_t word) {
+  switch (word & 0xFFE0FC00) {
+    case 0x6EA01C00:  // BIT Vd.16B, Vn.16B, Vm.16B
+    case 0x6E601C00:  // BSL Vd.16B, Vn.16B, Vm.16B
+    case 0x4EA06400:  // SMAX Vd.4S, Vn.4S, Vm.4S
+    case 0x4EA06C00:  // SMIN Vd.4S, Vn.4S, Vm.4S
+    case 0x6EA08400:  // SUB Vd.4S, Vn.4S, Vm.4S
+    case 0x4EA09400:  // MLA Vd.4S, Vn.4S, Vm.4S
+    case 0x4EA09C00:  // MUL Vd.4S, Vn.4S, Vm.4S
+    case 0x2E608000:  // UMLAL Vd.4S, Vn.4H, Vm.4H
+    case 0x6F200400:  // USHR Vd.4S, Vn.4S, #1..32
+      return true;
+  }
+  switch (word & 0xFFFFFC00) {
+    case 0x4EA0A800:  // CMLT Vd.4S, Vn.4S, #0
+    case 0x6EA0B800:  // NEG Vd.4S, Vn.4S
+      return true;
+  }
+  // The encoded shift field is 16..31: shift = 32 - field when narrowing,
+  // or field - 16 when widening.
+  switch (word & 0xFFF0FC00) {
+    case 0x0F108C00:  // RSHRN Vd.4H, Vn.4S, #1..16
+    case 0x4F108C00:  // RSHRN2 Vd.8H, Vn.4S, #1..16
+    case 0x0F10A400:  // SSHLL Vd.4S, Vn.4H, #0..15
+    case 0x4F10A400:  // SSHLL2 Vd.4S, Vn.8H, #0..15
+      return true;
+    default:
+      return false;
+  }
+}
+
 // Scalar FP instructions can also write Wd/Xd (moves and conversions). Only
 // cross an instruction naming the traced register if the destination is known
 // to be in the FP register file, or the instruction only sets flags.
@@ -1983,8 +2034,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
         defined = true;
         break;
       }
-      if ((w & 0x5F800000) == 0x51000000) {  // SUB/SUBS (immediate), including CMP
-        if (rd == reg) return std::nullopt;  // Wd also overwrites Xd.
+      if (IntegerResultInRd(w)) {
+        if (rd == reg) return std::nullopt;
         continue;
       }
       if ((w & 0x3F800000) == 0x12800000 ||   // MOVN or MOVZ
@@ -2028,12 +2079,7 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       if ((w & 0xFFFFFC00) == 0x4EB1B800) continue;
       // Vector ADD writes only Vd; bit 22 selects .4S or .2D.
       if ((w & 0xFFA0FC00) == 0x4EA08400) continue;
-      // MLA Vd.4S, Vn.4S, Vm.4S accumulates into Vd and preserves all GPRs.
-      if ((w & 0xFFE0FC00) == 0x4EA09400) continue;
-      // MUL Vd.4S, Vn.4S, Vm.4S writes only Vd.
-      if ((w & 0xFFE0FC00) == 0x4EA09C00) continue;
-      // UMLAL Vd.4S, Vn.4H, Vm.4H accumulates the widened products into Vd.
-      if ((w & 0xFFE0FC00) == 0x2E608000) continue;
+      if (VectorDataOpPreservesGpr(w)) continue;
       // UADDW/UADDW2 into Vd.2D: Q selects the low/high half of Vm.
       // Both forms write only Vd.
       if ((w & 0xBFE0FC00) == 0x2EA01000) continue;
@@ -2059,9 +2105,23 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       // LDP Qt, Qt2, [Xn|SP, #offset] writes only the two SIMD registers.
       // Overlapping destinations are constrained unpredictable.
       if ((w & 0xFFC00000) == 0xAD400000 && rd != ((w >> 10) & 31)) continue;
+      const uint32_t unscaled_opcode = w & 0xFFE00C00;
+      if (unscaled_opcode == 0xBC400000 ||   // LDUR St
+          unscaled_opcode == 0xFC400000 ||   // LDUR Dt
+          unscaled_opcode == 0x3CC00000) {   // LDUR Qt
+        continue;
+      }
+      const uint32_t pair_opcode = w & 0xFFC00000;
+      if (pair_opcode == 0x2D000000 || pair_opcode == 0xAD000000) {
+        continue;  // STP St, St2 or Qt, Qt2 with signed offset: no writeback.
+      }
+      // Pre-index LDR St and post-index STP Qt, Qt2 update only Xn|SP.
+      if (unscaled_opcode == 0xBC400C00 || pair_opcode == 0xAC800000) {
+        if (((w >> 5) & 31) == reg) return std::nullopt;
+        continue;
+      }
       // LDP Wt, Wt2: both destinations overwrite their X registers. The
       // post-index form also writes the base; reject unpredictable overlaps.
-      const uint32_t pair_opcode = w & 0xFFC00000;
       if (pair_opcode == 0x29400000 || pair_opcode == 0x28C00000) {
         const uint32_t rt2 = (w >> 10) & 31;
         const uint32_t rn = (w >> 5) & 31;
