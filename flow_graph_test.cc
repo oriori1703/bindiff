@@ -503,6 +503,38 @@ std::vector<FlowGraph::LoadSite> CompareLoadWords(uint32_t one, uint32_t two) {
   return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000));
 }
 
+TEST(FlowGraphFromProtoTest, LoopLoadRequiresAgreementOnEveryIncomingPath) {
+  // Two arms join at a loop. The second arm can instead be a disconnected
+  // self-loop feeding the join, with no definition anywhere on that path.
+  const auto compare = [](uint32_t second_base, uint32_t loop_op,
+                          bool disconnected = false) {
+    const auto binary = [&](uint32_t load) {
+      return LoadedFunction(
+          {{{"CBZ", {0xB4000080}}},  // 0x1000 -> second arm at 0x1010
+           {{"ADRP", {kAdrpX8}}, {"ADD", {kAddX8X8}}, {"B", {0x14000003}}},
+           {{"base", {second_base}}, {"op", {disconnected ? kNop : kAddX8X8}}},
+           {{"op", {loop_op}}, {"CBZ", {0xB4FFFFE0}}},  // Back to op.
+           {{"LDR", {load}}, {"RET", {kRet}}}},
+          {{0, 1, kFalse}, {disconnected ? 2 : 0, 2, kTrue},
+           {1, 3, kUnconditional}, {2, 3, kUnconditional},
+           {3, 3, kTrue}, {3, 4, kFalse}});
+    };
+    auto left = binary(kLdrX0X8);
+    auto right = binary(kLdrX0X8 + (1 << 10));
+    FixedPoint pair(&*left, &*right);
+    PairBlocksInOrder(&pair);
+    return left->GetDifferingLoadSites(*right);
+  };
+  const auto sites = compare(kAdrpX8, kNop);
+  ASSERT_EQ(sites.size(), 2);
+  EXPECT_EQ(sites[0].target, 0x1133);
+  EXPECT_EQ(sites[1].target, 0x113B);
+  EXPECT_TRUE(compare(kAdrX8, kNop).empty());  // Different base on second arm.
+  EXPECT_TRUE(compare(kNop, kNop).empty());    // Entry without a definition.
+  EXPECT_TRUE(compare(kNop, kNop, true).empty());
+  EXPECT_TRUE(compare(kAdrpX8, kAddX8X8).empty());  // Offset changes per lap.
+}
+
 TEST(FlowGraphFromProtoTest, LoadSitesScaleSimdUnsignedOffsetsByAccessWidth) {
   struct Load {
     uint32_t word;  // imm12 = 2

@@ -29,6 +29,7 @@
 #include <memory>
 #include <numeric>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1943,19 +1944,28 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
   const Vertex block = std::upper_bound(starts.begin(), starts.end(), index) -
                        starts.begin() - 1;
   starts.push_back(pcs.size());
-  struct Path {
-    Vertex block;
-    size_t end;
-    uint32_t reg;
-    Address add;
+  // A block prefix, tracked register and displacement fully determine the
+  // remaining search. The first visit may start partway through a loop.
+  using TraceKey = std::tuple<Vertex, size_t, uint32_t, Address>;
+  struct State {
+    TraceKey key;
+    std::vector<size_t> users;
+    bool reaches_definition = false;
+  };
+  std::map<TraceKey, size_t> ids;
+  std::vector<State> states;
+  const auto intern = [&](TraceKey key) {
+    const auto [it, inserted] = ids.emplace(key, states.size());
+    if (inserted) states.push_back({key, {}});
+    return it->second;
   };
   const Address displacement = ((load >> 10) & 4095) * LoadSiteScale(load);
-  std::vector<Path> pending = {{block, index, (load >> 5) & 31, displacement}};
+  intern({block, index, (load >> 5) & 31, displacement});
+  std::vector<size_t> resolved;
   std::optional<Address> result;
   int budget = 2048;
-  while (!pending.empty()) {
-    auto [v, i, reg, add] = pending.back();
-    pending.pop_back();
+  for (size_t current = 0; current < states.size(); ++current) {
+    auto [v, i, reg, add] = states[current].key;
     bool defined = false;
     while (i > starts[v]) {
       if (--budget < 0 || reg == 31) return std::nullopt;
@@ -2034,15 +2044,32 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       }
       return std::nullopt;
     }
-    if (defined) continue;
+    if (defined) {
+      states[current].reaches_definition = true;
+      resolved.push_back(current);
+      continue;
+    }
     auto [pred, end] = boost::in_edges(v, graph_);
     if (pred == end || GetAddress(v) == entry_point_address_)
       return std::nullopt;
     for (; pred != end; ++pred) {
       const auto previous = boost::source(*pred, graph_);
-      pending.push_back({previous, starts[previous + 1], reg, add});
+      const size_t id = intern({previous, starts[previous + 1], reg, add});
+      states[id].users.push_back(current);
     }
   }
+  // A repeated state alone proves nothing. Every state, including those
+  // in cycles, must connect to a concrete definition. Conflicting targets
+  // and undefined entries have already been rejected on the backward walk.
+  for (size_t i = 0; i < resolved.size(); ++i) {
+    for (size_t user : states[resolved[i]].users) {
+      if (!states[user].reaches_definition) {
+        states[user].reaches_definition = true;
+        resolved.push_back(user);
+      }
+    }
+  }
+  if (resolved.size() != states.size()) return std::nullopt;
   return result;
 }
 
