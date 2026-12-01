@@ -635,11 +635,16 @@ TEST(FlowGraphFromProtoTest, CompareImmediateOnlyWritesFlags) {
   EXPECT_TRUE(TraceLoadPast(9, 0x71008109).empty());  // SUBS W9, W8, #0x20
 }
 
-TEST(FlowGraphFromProtoTest, VectorByteImmediateDoesNotClobberTheLoadBase) {
+TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
   constexpr uint32_t vector_writes[] = {
       0x4F00E400,  // MOVI V0.16B, #0
       0x0F07E5E9,  // MOVI V9.8B, #0xef
       0x4F07E7E9,  // MOVI V9.16B, #0xff
+      0x4E081D81,  // MOV V1.D[0], X12
+      0x4E181D29,  // MOV V9.D[1], X9
+      0x4E1C1D29,  // MOV V9.S[3], W9
+      0x4E1E1D29,  // MOV V9.H[7], W9
+      0x4E1F1D29,  // MOV V9.B[15], W9
   };
   for (uint32_t word : vector_writes) {
     SCOPED_TRACE(word);
@@ -650,6 +655,8 @@ TEST(FlowGraphFromProtoTest, VectorByteImmediateDoesNotClobberTheLoadBase) {
   }
   EXPECT_TRUE(TraceLoadPast(9, 0x4E083C09).empty());  // UMOV X9, V0.D[0]
   EXPECT_TRUE(TraceLoadPast(9, 0x0E043C09).empty());  // UMOV W9, V0.S[0]
+  EXPECT_TRUE(TraceLoadPast(9, 0x4E001D81).empty());  // no element size
+  EXPECT_TRUE(TraceLoadPast(9, 0x4E101D81).empty());  // reserved element size
 }
 
 TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
