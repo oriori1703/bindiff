@@ -580,6 +580,34 @@ TEST(FlowGraphFromProtoTest, ShiftedRegisterAddOnlyWritesItsDestination) {
   }
 }
 
+TEST(FlowGraphFromProtoTest, AndImmediateOnlyWritesItsDestination) {
+  constexpr uint32_t preserves_x9[] = {
+      0x927BE90B,  // AND X11, X8, #0xffffffffffffffe0
+      0x1200F12B,  // AND W11, W9, #0x55555555
+      0x92089D2B,  // AND X11, X9, #0xff00ff00ff00ff00
+  };
+  for (uint32_t word : preserves_x9) {
+    SCOPED_TRACE(word);
+    const auto sites = TraceLoadPast(9, word);
+    ASSERT_EQ(sites.size(), 2);
+    EXPECT_EQ(sites[0].target, 0x1123 + 16);
+    EXPECT_EQ(sites[1].target, 0x1123 + 24);
+  }
+  constexpr uint32_t stops_trace[] = {
+      0x927BE909,  // AND X9, X8, #0xffffffffffffffe0
+      0x121B6909,  // AND W9, W8, #0xffffffe0
+      0x127BE90B,  // 64-bit element in a 32-bit operation
+      0x9200FC0B,  // no element size
+      0x9200F80B,  // one-bit element
+      0x92007C0B,  // all-ones 32-bit element
+      0x9240FC0B,  // all-ones 64-bit element
+      0xB27BE90B,  // ORR immediate, not AND
+  };
+  for (uint32_t word : stops_trace) {
+    EXPECT_TRUE(TraceLoadPast(9, word).empty()) << word;
+  }
+}
+
 TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
   constexpr uint32_t fp_writes[] = {
       0x1E210808,  // FMUL S8, S0, S1

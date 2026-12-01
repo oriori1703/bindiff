@@ -15,6 +15,7 @@
 #include "third_party/zynamics/bindiff/flow_graph.h"
 
 #include <algorithm>
+#include <bit>
 #include <map>
 #include <boost/graph/breadth_first_search.hpp>  // NOLINT
 #include <boost/graph/dominator_tree.hpp>        // NOLINT
@@ -1882,6 +1883,18 @@ unsigned LoadSiteScale(uint32_t word) {
   }
 }
 
+bool IsAndImmediate(uint32_t word) {
+  if ((word & 0x7F800000) != 0x12000000) return false;
+  const uint32_t n = (word >> 22) & 1;
+  const uint32_t imms = (word >> 10) & 63;
+  // In DecodeBitMasks, the highest set bit of N:NOT(imms) selects the
+  // repeated element size. A full element of ones is reserved for this form.
+  const uint32_t width = std::bit_floor((n << 6) | (imms ^ 63u));
+  const uint32_t register_width = word >> 31 ? 64 : 32;
+  return width >= 2 && width <= register_width &&
+         (imms & (width - 1)) != width - 1;
+}
+
 // Scalar FP instructions can also write Wd/Xd (moves and conversions). Only
 // cross an instruction naming the traced register if the destination is known
 // to be in the FP register file, or the instruction only sets flags.
@@ -1975,6 +1988,10 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
         // it intact, even when the base is one of the input registers.
         if (rd == reg || shift == 3 || (!(w >> 31) && amount >= 32))
           return std::nullopt;
+        continue;
+      }
+      if (IsAndImmediate(w)) {
+        if (rd == reg) return std::nullopt;  // Wd also overwrites Xd.
         continue;
       }
       if ((w & 0xFFE0FFE0) == 0xAA0003E0) {  // MOV Xd, Xm
