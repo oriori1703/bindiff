@@ -2004,6 +2004,8 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       }
       // MOVI Vd.8B/16B, #imm8 writes only Vd, even when d == reg.
       if ((w & 0xBFF8FC00) == 0x0F00E400) continue;
+      // Scalar ADDP Dd, Vn.2D writes Dd, not Xd.
+      if ((w & 0xFFFFFC00) == 0x5EF1B800) continue;
       // INS (general register) reads Wn/Xn and writes only the vector lane.
       // A set bit in imm5[3:0] selects a byte, halfword, word or doubleword.
       if ((w & 0xFFE0FC00) == 0x4E001C00 && (w & 0x000F0000) != 0) continue;
