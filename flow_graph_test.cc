@@ -589,11 +589,14 @@ TEST(FlowGraphFromProtoTest, ShiftedRegisterAddAndSubOnlyWriteTheDestination) {
   }
 }
 
-TEST(FlowGraphFromProtoTest, AndImmediateOnlyWritesItsDestination) {
+TEST(FlowGraphFromProtoTest, AndAndTstImmediateRespectTheLoadBase) {
   constexpr uint32_t preserves_x9[] = {
       0x927BE90B,  // AND X11, X8, #0xffffffffffffffe0
       0x1200F12B,  // AND W11, W9, #0x55555555
       0x92089D2B,  // AND X11, X9, #0xff00ff00ff00ff00
+      0xF27D051F,  // TST X8, #0x18
+      0x7200F13F,  // TST W9, #0x55555555
+      0xF241013F,  // TST X9, #0x8000000000000000
   };
   for (uint32_t word : preserves_x9) {
     SCOPED_TRACE(word);
@@ -611,6 +614,10 @@ TEST(FlowGraphFromProtoTest, AndImmediateOnlyWritesItsDestination) {
       0x92007C0B,  // all-ones 32-bit element
       0x9240FC0B,  // all-ones 64-bit element
       0xB27BE90B,  // ORR immediate, not AND
+      0xF27D0509,  // ANDS X9, X8, #0x18
+      0x721D0509,  // ANDS W9, W8, #0x18
+      0x727D051F,  // invalid TST: 64-bit element in a 32-bit operation
+      0xF240FC1F,  // invalid TST: all-ones 64-bit element
   };
   for (uint32_t word : stops_trace) {
     EXPECT_TRUE(TraceLoadPast(9, word).empty()) << word;

@@ -1883,8 +1883,7 @@ unsigned LoadSiteScale(uint32_t word) {
   }
 }
 
-bool IsAndImmediate(uint32_t word) {
-  if ((word & 0x7F800000) != 0x12000000) return false;
+bool HasValidLogicalImmediate(uint32_t word) {
   const uint32_t n = (word >> 22) & 1;
   const uint32_t imms = (word >> 10) & 63;
   // In DecodeBitMasks, the highest set bit of N:NOT(imms) selects the
@@ -1992,8 +1991,9 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
           return std::nullopt;
         continue;
       }
-      if (IsAndImmediate(w)) {
-        if (rd == reg) return std::nullopt;  // Wd also overwrites Xd.
+      if ((w & 0x7F800000) == 0x12000000 ||   // AND (immediate)
+          (w & 0x7F80001F) == 0x7200001F) {  // TST: ANDS to WZR/XZR
+        if (rd == reg || !HasValidLogicalImmediate(w)) return std::nullopt;
         continue;
       }
       if ((w & 0xFFE0FFE0) == 0xAA0003E0) {  // MOV Xd, Xm
