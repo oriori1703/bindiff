@@ -2020,6 +2020,9 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
       // INS (general register) reads Wn/Xn and writes only the vector lane.
       // A set bit in imm5[3:0] selects a byte, halfword, word or doubleword.
       if ((w & 0xFFE0FC00) == 0x4E001C00 && (w & 0x000F0000) != 0) continue;
+      // LDP Qt, Qt2, [Xn|SP, #offset] writes only the two SIMD registers.
+      // Overlapping destinations are constrained unpredictable.
+      if ((w & 0xFFC00000) == 0xAD400000 && rd != ((w >> 10) & 31)) continue;
       // Neither the unsigned-offset nor the register-offset encoding writes
       // its base back. GPR loads can still replace the tracked register.
       if (((w & 0x3B000000) == 0x39000000 || (w & 0x3B200C00) == 0x38200800) &&

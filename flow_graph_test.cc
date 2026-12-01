@@ -675,6 +675,9 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
       0x6F0907BD,  // USHR V29.16B, V29.16B, #7
       0x6F0F07E9,  // USHR V9.16B, V31.16B, #1
       0x6F080409,  // USHR V9.16B, V0.16B, #8
+      0xAD7FF59C,  // LDP Q28, Q29, [X12, #-16]
+      0xAD5F8129,  // LDP Q9, Q0, [X9, #1008]
+      0xAD6027E0,  // LDP Q0, Q9, [SP, #-1024]
   };
   for (uint32_t word : vector_writes) {
     SCOPED_TRACE(word);
@@ -687,6 +690,10 @@ TEST(FlowGraphFromProtoTest, VectorWritesDoNotClobberTheLoadBase) {
   EXPECT_TRUE(TraceLoadPast(9, 0x0E043C09).empty());  // UMOV W9, V0.S[0]
   EXPECT_TRUE(TraceLoadPast(9, 0x4E001D81).empty());  // no element size
   EXPECT_TRUE(TraceLoadPast(9, 0x4E101D81).empty());  // reserved element size
+  EXPECT_TRUE(TraceLoadPast(9, 0xADC08520).empty());  // LDP Q0, Q1, [X9, #16]!
+  EXPECT_TRUE(TraceLoadPast(9, 0xACC08520).empty());  // LDP Q0, Q1, [X9], #16
+  EXPECT_TRUE(TraceLoadPast(9, 0xA9412580).empty());  // LDP X0, X9, [X12, #16]
+  EXPECT_TRUE(TraceLoadPast(9, 0xAD402529).empty());  // overlapping Q9 destinations
 }
 
 TEST(FlowGraphFromProtoTest, ScalarFpWritesDoNotClobberTheLoadBase) {
