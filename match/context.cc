@@ -91,6 +91,15 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
   const bool has_secondary_key = SameCodeKey(*secondary, &secondary_key);
   const bool same_code =
       has_primary_key && has_secondary_key && primary_key == secondary_key;
+  const bool has_primary_in_place = code_in_place_decides_ && has_primary_key;
+  const bool has_secondary_in_place =
+      code_in_place_decides_ && has_secondary_key;
+  const uint64_t primary_in_place =
+      has_primary_in_place ? primary->GetHashWithInlinedCallees() : 0;
+  const uint64_t secondary_in_place =
+      has_secondary_in_place ? secondary->GetHashWithInlinedCallees() : 0;
+  const bool same_in_place = has_primary_in_place && has_secondary_in_place &&
+                             primary_in_place == secondary_in_place;
   if (step_name != MatchingStep::kFunctionManualName && !same_name) {
     if (names_decide_ &&
         ((has_primary_name &&
@@ -99,11 +108,21 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
           available(unmatched_name_primary_, secondary_name)))) {
       return std::make_pair(fixed_points_.end(), false);
     }
-    if (code_decides_ && !same_code &&
+    // Two functions that are the same with their callees in place are the
+    // same code, however it was cut into functions.
+    if (code_decides_ && !same_code && !same_in_place &&
         ((has_primary_key &&
           available(unmatched_same_code_secondary_, primary_key)) ||
          (has_secondary_key &&
           available(unmatched_same_code_primary_, secondary_key)))) {
+      return std::make_pair(fixed_points_.end(), false);
+    }
+    if (!same_in_place &&
+        ((has_primary_in_place &&
+          available(unmatched_code_in_place_secondary_, primary_in_place)) ||
+         (has_secondary_in_place &&
+          available(unmatched_code_in_place_primary_,
+                    secondary_in_place)))) {
       return std::make_pair(fixed_points_.end(), false);
     }
   }
@@ -126,6 +145,12 @@ std::pair<FixedPoints::iterator, bool> MatchingContext::AddFixedPoint(
   }
   if (has_secondary_key) {
     --unmatched_same_code_secondary_[secondary_key];
+  }
+  if (has_primary_in_place) {
+    --unmatched_code_in_place_primary_[primary_in_place];
+  }
+  if (has_secondary_in_place) {
+    --unmatched_code_in_place_secondary_[secondary_in_place];
   }
   if (has_primary_name) {
     --unmatched_name_primary_[primary_name];
@@ -163,6 +188,9 @@ void MatchingContext::CountUnmatched() {
   for (const auto& step : config::Proto().function_matching()) {
     names_decide_ |= step.name() == "function: name hash matching";
     code_decides_ |= step.name() == "function: hash matching";
+    // The step that pairs every two functions with the same code in place,
+    // so that none waits for the other forever.
+    code_in_place_decides_ |= step.name() == "function: code similarity";
   }
   uint64_t key = 0;
   for (const FlowGraph* flow_graph : primary_flow_graphs_) {
@@ -171,6 +199,10 @@ void MatchingContext::CountUnmatched() {
     }
     if (SameCodeKey(*flow_graph, &key)) {
       ++unmatched_same_code_primary_[key];
+      if (code_in_place_decides_) {
+        ++unmatched_code_in_place_primary_[
+            flow_graph->GetHashWithInlinedCallees()];
+      }
     }
     if (NameKey(*flow_graph, &key)) {
       ++unmatched_name_primary_[key];
@@ -182,6 +214,10 @@ void MatchingContext::CountUnmatched() {
     }
     if (SameCodeKey(*flow_graph, &key)) {
       ++unmatched_same_code_secondary_[key];
+      if (code_in_place_decides_) {
+        ++unmatched_code_in_place_secondary_[
+            flow_graph->GetHashWithInlinedCallees()];
+      }
     }
     if (NameKey(*flow_graph, &key)) {
       ++unmatched_name_secondary_[key];

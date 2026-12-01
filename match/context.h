@@ -81,7 +81,10 @@ class MatchingContext {
   // - the two differ in their real names, and an unmatched function with the
   //   name of one of them exists on the other side, or else
   // - the two differ in their code, and an unmatched function with the code of
-  //   one of them exists on the other side.
+  //   one of them exists on the other side. Code is the instructions of the
+  //   function, and the same with its small callees put back in place: two
+  //   functions that only call outlined code have the same instructions of
+  //   their own whatever they do.
   // Two functions with the same real name can always be matched, as can a
   // match made by hand.
   std::pair<FixedPoints::iterator, bool> AddFixedPoint(
@@ -135,8 +138,12 @@ class MatchingContext {
   bool unmatched_counted_ = false;
   bool names_decide_ = false;
   bool code_decides_ = false;
+  bool code_in_place_decides_ = false;
   Counts unmatched_same_code_primary_;
   Counts unmatched_same_code_secondary_;
+  // By FlowGraph::GetHashWithInlinedCallees().
+  Counts unmatched_code_in_place_primary_;
+  Counts unmatched_code_in_place_secondary_;
   Counts unmatched_name_primary_;
   Counts unmatched_name_secondary_;
   using FixedPointByAddress = absl::flat_hash_map<Address, FixedPoint*>;

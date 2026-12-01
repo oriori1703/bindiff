@@ -26,6 +26,7 @@
 #include "gtest/gtest.h"
 #include "third_party/absl/status/status_matchers.h"
 #include "third_party/zynamics/bindiff/call_graph.h"
+#include "third_party/zynamics/bindiff/config.h"
 #include "third_party/zynamics/bindiff/differ.h"
 #include "third_party/zynamics/bindiff/fixed_points.h"
 #include "third_party/zynamics/bindiff/instruction.h"
@@ -1076,6 +1077,63 @@ TEST_F(CodeSimilarityStepTest, PairsCallersOfFragmentsByTheFragments) {
       Match<MatchingStepCodeSimilarity>(primary, secondary),
       ::testing::IsSupersetOf({::testing::Pair(0x1000, 0x6000),
                                ::testing::Pair(0x2000, 0x5000)}));
+}
+
+// A weaker step does not give such a caller to one that calls other code
+// while the one that calls the same code is still to be had.
+TEST_F(CodeSimilarityStepTest, CodeInPlaceIsNotGivenAwayToOtherCode) {
+  // The step that would pair the two in the end has to be there.
+  config::Proto().add_function_matching()->set_name(
+      "function: code similarity");
+  LoadedBinary primary({{0x1000, {kE, BlTo(0x1004, 0x8000), kRet}},
+                        {0x2000, {kE, BlTo(0x2004, 0x9000), kRet}},
+                        {0x8000, {kA, kB, kRet}},
+                        {0x9000, {kC, kD, kRet}}});
+  LoadedBinary secondary({{0x5000, {kE, BlTo(0x5004, 0x9000), kRet}},
+                          {0x6000, {kE, BlTo(0x6004, 0x8000), kRet}},
+                          {0x8000, {kA, kB, kRet}},
+                          {0x9000, {kC, kD, kRet}}});
+  FlowGraphs flow_graphs_1 = primary.flow_graphs();
+  FlowGraphs flow_graphs_2 = secondary.flow_graphs();
+  FixedPoints fixed_points;
+  MatchingContext context(primary.call_graph(), secondary.call_graph(),
+                          flow_graphs_1, flow_graphs_2, fixed_points);
+  const std::string step = "function: hash matching";
+  EXPECT_FALSE(context
+                   .AddFixedPoint(primary.mutable_at(0x1000),
+                                  secondary.mutable_at(0x5000), step)
+                   .second);
+  EXPECT_TRUE(context
+                  .AddFixedPoint(primary.mutable_at(0x1000),
+                                 secondary.mutable_at(0x6000), step)
+                  .second);
+  EXPECT_TRUE(context
+                  .AddFixedPoint(primary.mutable_at(0x2000),
+                                 secondary.mutable_at(0x5000), step)
+                  .second);
+  // With nothing left that calls the same code, other code will do.
+  LoadedBinary other({{0x5000, {kE, BlTo(0x5004, 0x9000), kRet}},
+                      {0x9000, {kC, kD, kRet}}});
+  FlowGraphs flow_graphs_3 = other.flow_graphs();
+  FixedPoints other_fixed_points;
+  primary.mutable_at(0x1000)->ResetMatches();
+  MatchingContext other_context(primary.call_graph(), other.call_graph(),
+                                flow_graphs_1, flow_graphs_3,
+                                other_fixed_points);
+  EXPECT_TRUE(other_context
+                  .AddFixedPoint(primary.mutable_at(0x1000),
+                                 other.mutable_at(0x5000), step)
+                  .second);
+  for (FlowGraph* flow_graph : flow_graphs_1) {
+    flow_graph->ResetMatches();
+  }
+  for (FlowGraph* flow_graph : flow_graphs_2) {
+    flow_graph->ResetMatches();
+  }
+  for (FlowGraph* flow_graph : flow_graphs_3) {
+    flow_graph->ResetMatches();
+  }
+  config::Proto().mutable_function_matching()->RemoveLast();
 }
 
 // The steps that go by position do not match two functions that have next to
