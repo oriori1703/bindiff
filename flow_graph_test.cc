@@ -574,8 +574,11 @@ TEST(FlowGraphFromProtoTest, UntracedLoadSitesKeepEveryOtherRequirement) {
   EXPECT_EQ(listed[0].word, kLdrX0X23);
   EXPECT_EQ(listed[0].target, 0);
   EXPECT_EQ(listed[1].word, kLdrX0X23 + (1 << 10));
-  // A store, another register and another instruction are no relocated load.
-  EXPECT_TRUE(sites({kNop, 0xF9000AE0, kRet}, {kNop, 0xF9000EE0, kRet}).empty());
+  // A store through the same register is listed like a load.
+  EXPECT_EQ(sites({kNop, 0xF9000AE0, kRet}, {kNop, 0xF9000EE0, kRet}).size(), 2);
+  // A store that writes its base back, another register and another
+  // instruction are no relocated access.
+  EXPECT_TRUE(sites({kNop, 0xF8010EE0, kRet}, {kNop, 0xF8018EE0, kRet}).empty());
   EXPECT_TRUE(
       sites({kNop, kLdrX0X23, kRet}, {kNop, kLdrX0X23 + (1 << 5), kRet}).empty());
   EXPECT_TRUE(sites({kNop, kLdrX0X23, kRet, kRet},
@@ -589,7 +592,24 @@ TEST(FlowGraphFromProtoTest, LoadSitesScaleSimdUnsignedOffsetsByAccessWidth) {
     unsigned width;
   };
   constexpr Load loads[] = {
-      {0xBD400900, 4}, {0xFD400900, 8}, {0x3DC00900, 16}};
+      {0xBD400900, 4}, {0xFD400900, 8}, {0x3DC00900, 16},
+      {0x3D400900, 1},   // LDR B0
+      {0x7D400900, 2},   // LDR H0
+      {0xBD000900, 4},   // STR S0
+      {0xFD000900, 8},   // STR D0
+      {0x3D800900, 16},  // STR Q0
+      {0x7D000900, 2},   // STR H0
+      {0x39400900, 1},   // LDRB W0
+      {0x79400900, 2},   // LDRH W0
+      {0x39000900, 1},   // STRB W0
+      {0x79000900, 2},   // STRH W0
+      {0xB9000900, 4},   // STR W0
+      {0xF9000900, 8},   // STR X0
+      {0x39800900, 1},   // LDRSB X0
+      {0x79800900, 2},   // LDRSH X0
+      {0x39C00900, 1},   // LDRSB W0
+      {0x79C00900, 2},   // LDRSH W0
+  };
   for (const Load load : loads) {
     SCOPED_TRACE(load.word);
     const uint32_t other = load.word | (0x800u << 10);
@@ -605,8 +625,8 @@ TEST(FlowGraphFromProtoTest, LoadSitesScaleSimdUnsignedOffsetsByAccessWidth) {
 TEST(FlowGraphFromProtoTest, LoadSitesRejectOtherLoadStoreEncodings) {
   // Vary only a bit inside the candidate imm12 field on a known base.
   constexpr uint32_t unsupported[] = {
-      0x3D400900, 0x7D400900,              // LDR B/H
-      0xBD000900, 0xFD000900, 0x3D800900,  // STR S/D/Q
+      0xB9C00900, 0xF9C00900,              // Not allocated: W/X with opc 11
+      0xBD800900, 0x7DC00900, 0xFDC00900,  // Not allocated: S/H/D with opc 1x
       0x3CC01100,                          // LDUR Q
       0x3CC01D00, 0x3CC01500,              // pre/post-index LDR Q
       0x3CE16900,                          // register-offset LDR Q
@@ -615,6 +635,9 @@ TEST(FlowGraphFromProtoTest, LoadSitesRejectOtherLoadStoreEncodings) {
   for (uint32_t word : unsupported) {
     EXPECT_TRUE(CompareLoadWords(word, word ^ (1u << 12)).empty()) << word;
   }
+  // A load and a store, or two sizes, are not the same access.
+  EXPECT_TRUE(CompareLoadWords(0xF9400900, 0xF9000D00).empty());
+  EXPECT_TRUE(CompareLoadWords(0x79400900, 0x39400D00).empty());
   // Two accepted encodings must still agree on width and destination.
   EXPECT_TRUE(CompareLoadWords(0xBD400900, 0xFD400D00).empty());
   EXPECT_TRUE(CompareLoadWords(0x3DC00900, 0x3DC00D01).empty());

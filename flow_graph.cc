@@ -1867,21 +1867,20 @@ std::string FlowGraph::GetInlinedBytes(ExpansionTrace* trace) const {
 
 namespace {
 
-// Byte scale of imm12 for unsigned-offset loads accepted as site evidence.
+// Byte scale of imm12 for the unsigned-offset loads and stores accepted as
+// site evidence: every size of a general or SIMD&FP register. Zero for a
+// prefetch, for an encoding that is not allocated and for anything else.
 unsigned LoadSiteScale(uint32_t word) {
-  switch (word & 0xFFC00000) {
-    case 0xB9400000:  // LDR Wt
-    case 0xB9800000:  // LDRSW Xt
-    case 0xBD400000:  // LDR St
-      return 4;
-    case 0xF9400000:  // LDR Xt
-    case 0xFD400000:  // LDR Dt
-      return 8;
-    case 0x3DC00000:  // LDR Qt
-      return 16;
-    default:
-      return 0;
+  if ((word & 0x3B000000) != 0x39000000) return 0;
+  const uint32_t size = word >> 30;
+  const uint32_t opc = (word >> 22) & 3;
+  if (word & 0x04000000) {            // SIMD&FP
+    if (opc < 2) return 1u << size;   // STR, LDR: Bt, Ht, St, Dt
+    return size == 0 ? 16 : 0;        // STR, LDR: Qt
   }
+  if (opc < 2) return 1u << size;     // STR, LDR: byte, halfword, Wt, Xt
+  if (opc == 2) return size == 3 ? 0 : 1u << size;  // LDRS* to Xt; PRFM
+  return size < 2 ? 1u << size : 0;   // LDRSB, LDRSH to Wt
 }
 
 bool HasValidLogicalImmediate(uint32_t word) {
@@ -2350,8 +2349,9 @@ std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
   for (size_t i = 0; i < left.size(); i += 4) {
     const uint32_t a = WordAt(left, i), b = WordAt(right, i);
     if (a == b) continue;
-    // Require the same unsigned-offset load. Excluding SP also excludes
-    // words manufactured by stack rebasing and by page/literal folding.
+    // Require the same unsigned-offset load or store. Excluding SP also
+    // excludes words manufactured by stack rebasing and by page/literal
+    // folding.
     if (LoadSiteScale(a) == 0 || ((a >> 5) & 31) == 31 ||
         ((a ^ b) & ~0x003FFC00))
       return {};
