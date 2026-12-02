@@ -666,7 +666,10 @@ absl::Status DatabaseWriter::WriteLoadSites(const FixedPoints& fixed_points) {
         primary.GetHashWithInlinedCallees() == secondary.GetHashWithInlinedCallees()) {
       continue;
     }
-    for (const auto& site : primary.GetDifferingLoadSites(secondary)) {
+    // A target of zero leaves the base to whoever reads the row: this graph
+    // checked the bytes, owners and expansions but could not follow the base.
+    for (const auto& site : primary.GetDifferingLoadSites(
+             secondary, /*include_untraced=*/true)) {
       ABSL_RETURN_IF_ERROR(load.BindInt(site.difference)
                                .BindInt(site.side)
                                .BindInt64(site.address)

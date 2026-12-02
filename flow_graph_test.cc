@@ -507,7 +507,7 @@ TEST(FlowGraphFromProtoTest, LoopLoadRequiresAgreementOnEveryIncomingPath) {
   // Two arms join at a loop. The second arm can instead be a disconnected
   // self-loop feeding the join, with no definition anywhere on that path.
   const auto compare = [](uint32_t second_base, uint32_t loop_op,
-                          bool disconnected = false) {
+                          bool disconnected = false, bool untraced = false) {
     const auto binary = [&](uint32_t load) {
       return LoadedFunction(
           {{{"CBZ", {0xB4000080}}},  // 0x1000 -> second arm at 0x1010
@@ -523,7 +523,7 @@ TEST(FlowGraphFromProtoTest, LoopLoadRequiresAgreementOnEveryIncomingPath) {
     auto right = binary(kLdrX0X8 + (1 << 10));
     FixedPoint pair(&*left, &*right);
     PairBlocksInOrder(&pair);
-    return left->GetDifferingLoadSites(*right);
+    return left->GetDifferingLoadSites(*right, untraced);
   };
   const auto sites = compare(kAdrpX8, kNop);
   ASSERT_EQ(sites.size(), 2);
@@ -533,6 +533,54 @@ TEST(FlowGraphFromProtoTest, LoopLoadRequiresAgreementOnEveryIncomingPath) {
   EXPECT_TRUE(compare(kNop, kNop).empty());    // Entry without a definition.
   EXPECT_TRUE(compare(kNop, kNop, true).empty());
   EXPECT_TRUE(compare(kAdrpX8, kAddX8X8).empty());  // Offset changes per lap.
+
+  // A traced target is the same either way. Two definitions that disagree
+  // are evidence against any target and list nothing. A base this graph
+  // cannot follow is listed without a target, at the address of its load.
+  const auto traced = compare(kAdrpX8, kNop, false, true);
+  ASSERT_EQ(traced.size(), 2);
+  EXPECT_EQ(traced[0].target, 0x1133);
+  EXPECT_EQ(traced[1].target, 0x113B);
+  EXPECT_TRUE(compare(kAdrX8, kNop, false, true).empty());
+  EXPECT_TRUE(compare(kAdrpX8, kAddX8X8, false, true).empty());
+  for (const auto& untraced :
+       {compare(kNop, kNop, false, true), compare(kNop, kNop, true, true)}) {
+    ASSERT_EQ(untraced.size(), 2);
+    for (const auto& site : untraced) {
+      EXPECT_EQ(site.target, 0);
+      EXPECT_EQ(site.address, sites[0].address);
+    }
+    EXPECT_EQ(untraced[0].side, 1);
+    EXPECT_EQ(untraced[1].side, 2);
+  }
+}
+
+TEST(FlowGraphFromProtoTest, UntracedLoadSitesKeepEveryOtherRequirement) {
+  // X23 is set by the caller: a piece of a function that became its own.
+  constexpr uint32_t kLdrX0X23 = 0xF9400AE0;  // LDR X0, [X23, #16]
+  const auto sites = [](std::vector<uint32_t> left_words,
+                        std::vector<uint32_t> right_words) {
+    LoadedBinary left({{0x1000, std::move(left_words)}});
+    LoadedBinary right({{0x1000, std::move(right_words)}});
+    FixedPoint pair(left.mutable_at(0x1000), right.mutable_at(0x1000));
+    PairBlocksInOrder(&pair);
+    EXPECT_TRUE(left.at(0x1000).GetDifferingLoadSites(right.at(0x1000)).empty());
+    return left.at(0x1000).GetDifferingLoadSites(right.at(0x1000), true);
+  };
+  const auto listed =
+      sites({kNop, kLdrX0X23, kRet}, {kNop, kLdrX0X23 + (1 << 10), kRet});
+  ASSERT_EQ(listed.size(), 2);
+  EXPECT_EQ(listed[0].address, 0x1004);
+  EXPECT_EQ(listed[0].word, kLdrX0X23);
+  EXPECT_EQ(listed[0].target, 0);
+  EXPECT_EQ(listed[1].word, kLdrX0X23 + (1 << 10));
+  // A store, another register and another instruction are no relocated load.
+  EXPECT_TRUE(sites({kNop, 0xF9000AE0, kRet}, {kNop, 0xF9000EE0, kRet}).empty());
+  EXPECT_TRUE(
+      sites({kNop, kLdrX0X23, kRet}, {kNop, kLdrX0X23 + (1 << 5), kRet}).empty());
+  EXPECT_TRUE(sites({kNop, kLdrX0X23, kRet, kRet},
+                    {kNop, kLdrX0X23 + (1 << 10), kNop, kRet})
+                  .empty());
 }
 
 TEST(FlowGraphFromProtoTest, LoadSitesScaleSimdUnsignedOffsetsByAccessWidth) {

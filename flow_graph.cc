@@ -1969,8 +1969,8 @@ bool ScalarFpPreservesGpr(uint32_t word, uint32_t reg) {
 
 }  // namespace
 
-std::optional<Address> FlowGraph::LoadTarget(size_t offset,
-                                             uint32_t load) const {
+std::optional<Address> FlowGraph::LoadTarget(size_t offset, uint32_t load,
+                                             bool* conflict) const {
   // Recover the raw byte ranges of the vertices after fall-through merging.
   // An omitted B .+4 creates a hole, but cannot write a register.
   std::vector<Address> pcs;
@@ -2029,7 +2029,10 @@ std::optional<Address> FlowGraph::LoadTarget(size_t offset,
         const int64_t disp = static_cast<int64_t>(imm ^ 0x100000) - 0x100000;
         const Address base =
             w >> 31 ? (pcs[i] & ~Address{4095}) + disp * 4096 : pcs[i] + disp;
-        if (result && *result != base + add) return std::nullopt;
+        if (result && *result != base + add) {
+          if (conflict != nullptr) *conflict = true;
+          return std::nullopt;
+        }
         result = base + add;
         defined = true;
         break;
@@ -2332,7 +2335,7 @@ bool FlowGraph::CorrespondingExpansions(const std::vector<Expansion>& left,
 }
 
 std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
-    const FlowGraph& other) const {
+    const FlowGraph& other, bool include_untraced) const {
   if (!position_independent_ || !other.position_independent_ ||
       GetStringReferences() != other.GetStringReferences())
     return {};
@@ -2389,9 +2392,10 @@ std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
             ea = (next++)->second;
           }
           if (WordAt(owner->raw_bytes_, off) == wanted) {
-            auto target = owner->LoadTarget(off, wanted);
-            if (!target) return {};
-            result.push_back({side + 1, index, ea, wanted, *target});
+            bool conflict = false;
+            const auto target = owner->LoadTarget(off, wanted, &conflict);
+            if (!target && (conflict || !include_untraced)) return {};
+            result.push_back({side + 1, index, ea, wanted, target.value_or(0)});
           }
         }
       }

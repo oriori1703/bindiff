@@ -298,7 +298,11 @@ class FlowGraph {
     uint32_t word;
     Address target;
   };
-  std::vector<LoadSite> GetDifferingLoadSites(const FlowGraph& other) const;
+  // With `include_untraced`, a load whose base this graph cannot follow to
+  // its definition is listed with target zero: the base may be set in another
+  // function, or behind a call. Two definitions that disagree list nothing.
+  std::vector<LoadSite> GetDifferingLoadSites(
+      const FlowGraph& other, bool include_untraced = false) const;
 
   // Like GetHash(), but also covers the callees as far as they are known at
   // this point of the matching: by its name if a callee has a real one, by the
@@ -327,7 +331,10 @@ class FlowGraph {
   uint64_t GetHashWithCallees(int depth) const;
   Address RawAddress(size_t offset) const;
   bool IsTransparentOutlinedLeaf() const;
-  std::optional<Address> LoadTarget(size_t offset, uint32_t word) const;
+  // `conflict` is set when two definitions reach the load with different
+  // targets, which is evidence against any single target.
+  std::optional<Address> LoadTarget(size_t offset, uint32_t word,
+                                    bool* conflict = nullptr) const;
 
   // Where a basic block starts in a sequence of instruction bytes, and which
   // registers hold a page address there.
