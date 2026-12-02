@@ -290,7 +290,8 @@ class FlowGraph {
   std::vector<uint32_t> GetInlinedWords() const;
 
   // Possible source sites when all residuals in the complete normalized
-  // streams are unsigned load displacements. Not a verdict of equality.
+  // streams are unsigned load displacements or the immediates of ADDs that
+  // form an address. Not a verdict of equality.
   struct LoadSite {
     int side;
     uint32_t difference;

@@ -643,6 +643,34 @@ TEST(FlowGraphFromProtoTest, LoadSitesRejectOtherLoadStoreEncodings) {
   EXPECT_TRUE(CompareLoadWords(0x3DC00900, 0x3DC00D01).empty());
 }
 
+TEST(FlowGraphFromProtoTest, AnAddThatFormsAnAddressIsASite) {
+  // ADD X0, X8, #imm after the page and its low half: the address of another
+  // object than the one X8 has.
+  const auto sites = CompareLoadWords(0x91004100, 0x91006100);
+  ASSERT_EQ(sites.size(), 2);
+  EXPECT_EQ(sites[0].address, 0x1008);
+  EXPECT_EQ(sites[0].word, 0x91004100);
+  EXPECT_EQ(sites[0].target, 0x1000 + 0x123 + 0x10);
+  EXPECT_EQ(sites[1].target, 0x1000 + 0x123 + 0x18);
+  // Into the register it adds to: followed like any other ADD before a load.
+  EXPECT_EQ(CompareLoadWords(0x91004108, 0x91006108).size(), 2);
+  constexpr uint32_t unsupported[] = {
+      0x9100411F,  // ADD SP, X8, #0x10
+      0x91404100,  // ADD X0, X8, #0x10, LSL #12
+      0x11004100,  // ADD W0, W8, #0x10
+      0xD1004100,  // SUB X0, X8, #0x10
+      0xB1004100,  // ADDS X0, X8, #0x10
+  };
+  for (uint32_t word : unsupported) {
+    EXPECT_TRUE(CompareLoadWords(word, word ^ (1u << 13)).empty()) << word;
+  }
+  // An ADD and a load, or two destinations, are not the same instruction.
+  EXPECT_TRUE(CompareLoadWords(0x91004100, 0xF9400D00).empty());
+  EXPECT_TRUE(CompareLoadWords(0x91004100, 0x91006101).empty());
+  // From the stack pointer it is a place in the frame.
+  EXPECT_TRUE(CompareLoadWords(0x910043E0, 0x910063E0).empty());
+}
+
 std::vector<FlowGraph::LoadSite> TraceLoadPast(uint32_t reg,
                                                uint32_t instruction) {
   const uint32_t page = 0x90000000 | reg;               // ADRP Xn, .

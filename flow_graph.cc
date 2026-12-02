@@ -1867,10 +1867,14 @@ std::string FlowGraph::GetInlinedBytes(ExpansionTrace* trace) const {
 
 namespace {
 
-// Byte scale of imm12 for the unsigned-offset loads and stores accepted as
-// site evidence: every size of a general or SIMD&FP register. Zero for a
-// prefetch, for an encoding that is not allocated and for anything else.
+// Byte scale of imm12 for the instructions accepted as site evidence: the
+// unsigned-offset loads and stores of every size of a general or SIMD&FP
+// register, and the ADD of an unshifted immediate to an X register, which
+// forms the address of what a load would read. Zero for a prefetch, for an
+// encoding that is not allocated, for an ADD that writes SP and for anything
+// else.
 unsigned LoadSiteScale(uint32_t word) {
+  if ((word & 0xFFC00000) == 0x91000000) return (word & 31) == 31 ? 0 : 1;
   if ((word & 0x3B000000) != 0x39000000) return 0;
   const uint32_t size = word >> 30;
   const uint32_t opc = (word >> 22) & 3;
@@ -2349,9 +2353,9 @@ std::vector<FlowGraph::LoadSite> FlowGraph::GetDifferingLoadSites(
   for (size_t i = 0; i < left.size(); i += 4) {
     const uint32_t a = WordAt(left, i), b = WordAt(right, i);
     if (a == b) continue;
-    // Require the same unsigned-offset load or store. Excluding SP also
-    // excludes words manufactured by stack rebasing and by page/literal
-    // folding.
+    // Require the same unsigned-offset load or store, or the same ADD of an
+    // immediate. Excluding SP also excludes words manufactured by stack
+    // rebasing and by page/literal folding.
     if (LoadSiteScale(a) == 0 || ((a >> 5) & 31) == 31 ||
         ((a ^ b) & ~0x003FFC00))
       return {};
