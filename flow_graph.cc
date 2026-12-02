@@ -1392,7 +1392,7 @@ namespace {
 // run out at different calls, they no longer compare as the same code, so
 // this has to be more than code that an outliner went over comes to. That
 // adds a few instructions for a call, and most instructions are not calls.
-constexpr int kMaxInlineDepth = 8;
+constexpr int kMaxInlineDepth = 16;
 constexpr size_t kMaxInlinedBytesPerFunction = 4 * 4096;
 constexpr size_t kMaxInlinedBytesPerByte = 8;
 
